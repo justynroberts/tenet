@@ -4,7 +4,7 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 
 ![Tenet, night theme](docs/tenet-night.png)
 
-## What is in v0.6
+## What is in v0.7
 
 | Area | What you get |
 |---|---|
@@ -18,7 +18,7 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 | Voices | 16-voice poly, mono and legato with glide, sustain pedal |
 | Effects | Distortion, chorus, delay (sync, ping-pong), reverb |
 | Wavetables | 50 built-in tables, 9 computed and 41 sampled, grouped in the menu as Drawn, Instruments, Digital and Analogue, plus WAV import (2048 samples per frame) |
-| Pattern | Arp with 7 modes and a 16-step grid: rung of the held chord, accent and tie per step. 100 named patterns, and twelve styles that write new grids on demand |
+| Pattern | Arp with 7 modes and a 16-step grid: rung of the held chord, accent and tie per step. 223 named patterns, 105 of them fixed sequences of up to 64 steps, and twelve styles that write new grids on demand |
 | Patches | 244 level-matched factory patches, user patches saved as files |
 | Two pages | Sound shows all three oscillators and everything that shapes them. Pattern has the full list of patterns, a large grid and its settings. Both can be picked from the header at any time |
 | UI | Every parameter as a labelled value row, wavetables as ribbon maps, Night and Day themes, resizable from 70% to 200%, and full screen |
@@ -56,7 +56,7 @@ ctest --test-dir build -C Release --output-on-failure
 The engine tests and tools have no JUCE dependency, so they also build on their own:
 
 ```sh
-g++ -O2 -std=c++17 -I core tests/engine_tests.cpp -o engine_tests && ./engine_tests
+g++ -O2 -std=c++17 -I core tests/engine_tests.cpp -o engine_tests && ./engine_tests   # or a share of it: ./engine_tests 0 4
 g++ -O3 -std=c++17 -I core tools/bench.cpp -o bench && ./bench
 ```
 
@@ -70,7 +70,7 @@ g++ -O3 -std=c++17 -I core tools/bench.cpp -o bench && ./bench
 | `tools/` | CPU benchmark, patch level calibration and audio tour renderer |
 | `assets/` | Typeface and icons, compiled into the binary |
 
-Every parameter is defined once in `core/Params.h`. The JUCE parameter list, the matrix destinations and the factory patches all come from that table. Factory patches live in `core/Presets.h` and `core/MorePresets.h`, patterns in `core/Patterns.h`, and the sampled waves in `core/Waves.inc` (rebuilt by `tools/build_waves.cpp`); after editing one, run `tenet_patch_levels --calibrate core/PresetLevels.inc` to re-match levels.
+Every parameter is defined once in `core/Params.h`. The JUCE parameter list, the matrix destinations and the factory patches all come from that table. Factory patches live in `core/Presets.h` and `core/MorePresets.h`, patterns in `core/Patterns.h` and `core/Phrases.h`, and the sampled waves in `core/Waves.inc` (rebuilt by `tools/build_waves.cpp`); after editing one, run `tenet_patch_levels --calibrate core/PresetLevels.inc` to re-match levels.
 
 Tenet was called FinTrance up to v0.2. It keeps the same plugin codes, so projects made with FinTrance open in Tenet.
 
@@ -92,10 +92,17 @@ The pattern has its own page and its own browser, apart from the sound. Switch i
 | Octaves | Range for the classic modes |
 | Length | Steps before the grid repeats |
 | Rise | Lifts the whole figure one chord tone per bar, starting again after this many bars |
+| Key | For patterns written in a key: moves their fixed notes and scale steps to yours. The notes you hold are never moved |
 | Latch | Keeps playing after you let go, until the next chord |
 | acc and tie lanes | Accent a step, or hold the previous note through it |
 
-Click a cell to place a note and click it again for a rest. With the grid focused, the arrow keys move and change the step, `a` toggles accent and `t` toggles tie. With the host transport running the steps lock to song position; stopped, the pattern starts on the first key.
+Click a cell to place a note and click it again for a rest. With the grid focused, the arrow keys move and change the step, `a` toggles accent and `t` toggles tie. ### Fixed sequences
+
+![A fixed sequence of 32 steps](docs/tenet-sequence.png)
+
+Some patterns need more than the grid holds: up to 64 steps, octaves, several keys at once, slides, scale steps, notes in a fixed key, and a velocity for every step. These are drawn as notes, for an A minor chord, and their steps cannot be edited. Rate, gate, swing, rise and latch still work, and your own grid is kept: pick a grid pattern or press New pattern to go back to one. With fewer keys held than a sequence asks for, the missing ones are the held keys an octave away. They are written in `core/Phrases.h`, one short token per step.
+
+With the host transport running the steps lock to song position; stopped, the pattern starts on the first key.
 
 ## Importing wavetables
 

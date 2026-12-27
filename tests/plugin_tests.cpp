@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
 
     std::printf("patterns: separate from the sound\n");
     {
-        auto grid = [](TenetProcessor& p) { std::vector<float> v; for (int i = pArpOn; i < pPatternEnd; ++i) v.push_back(p.raw(i)->load()); return v; };
+        auto grid = [](TenetProcessor& p) { std::vector<float> v; for (int i = 0; i < kNumParams; ++i) if (isPatternParam(i)) v.push_back(p.raw(i)->load()); return v; };
         for (int i = 0; i < (int) namedPatterns().size(); ++i) {
             TenetProcessor p; p.loadPattern(i);
             CHECK(p.patternIndex() == i, "pattern %d (%s) reads back as %s", i, namedPatterns()[(size_t) i].name, p.patternName().toRawUTF8());
@@ -103,6 +103,22 @@ int main(int argc, char** argv) {
         CHECK(p.patternName() == "Roller" && p.raw(pArpOn)->load() > 0.5f, "Keep off: the patch did not bring its pattern (%s)", p.patternName().toRawUTF8());
         juce::MemoryBlock mb; p.getStateInformation(mb); TenetProcessor q; q.setStateInformation(mb.getData(), (int) mb.getSize());
         CHECK(!q.keepPattern.load() && grid(q) == grid(p), "pattern or Keep choice lost in the state");
+    }
+    std::printf("fixed sequences: apart from the sound and from your own grid\n");
+    {
+        TenetProcessor p; p.loadPattern(findPattern("Sunrise")); p.setParam(stepParam(3, tNote), 7); p.setParam(pPhraseKey, 3);
+        std::vector<float> steps; for (int i = pStepBase; i < pPatternEnd; ++i) steps.push_back(p.raw(i)->load());
+        p.loadPattern(findPattern("Long Thread"));
+        CHECK(p.phrase() != nullptr && p.phrase()->steps.size() == 32 && p.patternName() == "Long Thread", "the sequence did not load");
+        bool kept = true; for (int i = pStepBase; i < pPatternEnd; ++i) kept = kept && same(steps[(size_t) (i - pStepBase)], p.raw(i)->load());
+        CHECK(kept && same(p.raw(pPhraseKey)->load(), 3), "a sequence wrote over the grid or the key");
+        const int phrase = (int) p.raw(pPhrase)->load();
+        for (int i : {0, 8, 33, 36}) { p.setCurrentProgram(i); CHECK((int) p.raw(pPhrase)->load() == phrase, "sound %d changed the running sequence", i); }
+        juce::MemoryBlock mb; p.getStateInformation(mb); TenetProcessor q; q.setStateInformation(mb.getData(), (int) mb.getSize());
+        CHECK(q.patternName() == "Long Thread" && same(q.raw(pPhraseKey)->load(), 3), "sequence or key lost in the state: %s", q.patternName().toRawUTF8());
+        CHECK(render(p, 200) == render(q, 200), "a sequence sounds different after reload");
+        p.setParam(pArpGate, 0.31f); CHECK(p.patternIndex() == -1, "an edited sequence still carries its name");
+        p.loadPattern(findPattern("Roller")); CHECK(p.phrase() == nullptr && p.patternName() == "Roller", "a grid pattern left the sequence on");
     }
     if (juce::SystemStats::getEnvironmentVariable("TENET_FULLSCREEN", "") == "1") { // covers the screen for a moment, so only on request
         std::printf("full screen: goes there and back\n");
@@ -183,7 +199,20 @@ int main(int argc, char** argv) {
                         l->selectRow(2); CHECK(p.patternIndex() >= 0 && p.patternName() == l->getNameForRow(2), "the list loaded %s", p.patternName().toRawUTF8());
                         CHECK(p.patchName() == sound && same(cutoff, p.raw(pFltCutoff)->load()), "the list changed the sound");
                     }
-                    tabs->setCurrent(0, true);
+                    for (const char* name : {"Riff Long Way Round", "Long Thread", "Pairs Three Deep", "Acid Liquid", "Triplet Octaves", "Offbeat Pump"}) { // the drawing of fixed sequences
+                        p.loadPattern(findPattern(name)); render(p, 20); ed.reset(); ed.reset(p.createEditor()); content = ed->getChildComponent(0);
+                        for (auto* c : content->getChildren()) if (auto* t = dynamic_cast<ui::Tabs*>(c)) if (t->getTitle() == "Page") t->setCurrent(1, true);
+                        const juce::Image shot = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f); CHECK(shot.isValid(), "no picture of %s", name);
+                        for (auto* c : shown()) if (auto* l = dynamic_cast<ui::PatternList*>(c)) CHECK(l->getSelectedRow() >= 0 && l->getRowPosition(l->getSelectedRow(), true).intersects(l->getLocalBounds()), "%s is chosen but out of sight in the list", name);
+                        juce::FileOutputStream f3(juce::File(dir).getChildFile("tenet-" + juce::String(theme) + "-" + juce::String(name).replaceCharacter(' ', '-') + ".png"));
+                        if (f3.openedOk()) { f3.setPosition(0); f3.truncate(); png.writeImageToStream(shot, f3); }
+                        for (auto* c : shown()) if (auto* g = dynamic_cast<ui::StepGrid*>(c)) { // clicking a fixed sequence changes nothing
+                            const auto before = p.raw(stepParam(2, tNote))->load(); const auto src = juce::Desktop::getInstance().getMainMouseSource(); const juce::Point<float> at(200, 80);
+                            const juce::MouseEvent e(src, at, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, g, g, juce::Time(), at, juce::Time(), 1, false);
+                            const bool fixed = p.phrase() != nullptr; if (fixed) { g->mouseDown(e); CHECK(same(before, p.raw(stepParam(2, tNote))->load()), "a click edited the hidden grid"); }
+                        }
+                    }
+                    p.setCurrentProgram(34); p.uiPage.store(0);
                 }
             }
         }

@@ -81,7 +81,7 @@ private:
     ui::Choice* cPlays = nullptr; ui::Switch* cAlone = nullptr;
     ui::Switch *subOn = nullptr, *noiseOn = nullptr; ui::Choice *subShape = nullptr, *voiceMode = nullptr;
     ui::Bar *mixK[8] = {}, *macro[tenet::kNumMacros] = {}, *master = nullptr;
-    ui::Switch *arpOn = nullptr, *arpLatch = nullptr; ui::Choice *arpMode = nullptr, *arpRate = nullptr, *arpStyle = nullptr; ui::Bar* arpK[5] = {}; ui::StepGrid* grid = nullptr;
+    ui::Switch *arpOn = nullptr, *arpLatch = nullptr; ui::Choice *arpMode = nullptr, *arpRate = nullptr, *arpStyle = nullptr, *arpKey = nullptr; ui::Bar* arpK[5] = {}; ui::StepGrid* grid = nullptr;
     ui::Switch* fltOn = nullptr; ui::Choice* fltType = nullptr; ui::FilterView* fltView = nullptr; ui::Bar* fltK[4] = {};
     ui::Tabs* envTabs = nullptr; ui::EnvView* envView = nullptr; ui::Bar* envK[tenet::kNumEnvs][4] = {};
     ui::Tabs* lfoTabs = nullptr; ui::LfoView* lfoView = nullptr;

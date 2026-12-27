@@ -7,7 +7,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout TenetProcessor::createLayout
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     for (int i = 0; i < kNumParams; ++i) {
         const ParamDef& d = paramDef(i);
-        const juce::ParameterID pid(d.id, i >= pOscCBase ? 2 : 1); // the version a parameter arrived in, which Audio Units order by
+        const juce::ParameterID pid(d.id, i >= pPhrase ? 3 : i >= pOscCBase ? 2 : 1); // the version a parameter arrived in, which Audio Units order by
         switch (d.kind) {
             case Kind::Bool: layout.add(std::make_unique<juce::AudioParameterBool>(pid, d.name, d.def > 0.5f)); break;
             case Kind::Int: layout.add(std::make_unique<juce::AudioParameterInt>(pid, d.name, (int) d.min, (int) d.max, (int) d.def, juce::AudioParameterIntAttributes().withLabel(d.unit))); break;
@@ -332,10 +332,10 @@ bool TenetProcessor::loadUserPatch(const juce::String& name) {
     const int theme = uiTheme.load();
     const bool keep = keepPattern.load(), hold = holdsPattern();
     std::vector<float> pattern;
-    for (int i = pArpOn; i < pPatternEnd; ++i) pattern.push_back(rawParams[(size_t) i]->load());
+    for (int i = 0; i < kNumParams; ++i) pattern.push_back(rawParams[(size_t) i]->load());
     applyState(tree);
     uiTheme.store(theme); keepPattern.store(keep); // a patch does not change the look or this choice
-    if (hold) for (int i = pArpOn; i < pPatternEnd; ++i) ranged[(size_t) i]->setValueNotifyingHost(ranged[(size_t) i]->convertTo0to1(pattern[(size_t) (i - pArpOn)]));
+    if (hold) for (int i = 0; i < kNumParams; ++i) if (isPatternParam(i)) ranged[(size_t) i]->setValueNotifyingHost(ranged[(size_t) i]->convertTo0to1(pattern[(size_t) i]));
     patternOwned.store(hold || rawParams[(size_t) pArpOn]->load() > 0.5f);
     const juce::ScopedLock sl(stateLock);
     currentPatchName = name;
@@ -347,7 +347,7 @@ void TenetProcessor::loadPattern(int index) {
     if (index < 0 || index >= (int) all.size()) return;
     std::vector<float> v((size_t) kNumParams, 0.0f);
     applyNamedPattern(all[(size_t) index], v.data());
-    for (int i = pArpOn; i < pPatternEnd; ++i) if (i != pArpLatch && i != pArpStyle) setParam(i, v[(size_t) i]);
+    for (int i = 0; i < kNumParams; ++i) if (all[(size_t) index].sets(i)) setParam(i, v[(size_t) i]);
     lastPattern = index;
 }
 

@@ -1,5 +1,6 @@
 // Live displays: wavetable ribbon, pattern grid, filter response over the output spectrum, envelope, LFO, scope.
 #pragma once
+#include <array>
 #include "Ui.h"
 
 namespace ui {
@@ -125,6 +126,7 @@ private:
 };
 
 // The 16-step pattern: eight rungs of the held chord per step, with accent and tie lanes underneath.
+// A fixed sequence is drawn as notes instead, and cannot be edited.
 // Click a cell to place a note, click it again for a rest. Arrow keys move and change the focused step.
 class StepGrid : public juce::Component {
 public:
@@ -135,10 +137,13 @@ public:
         h = (h ^ (uint32_t) (int) proc.raw(tenet::pArpLen)->load()) * 16777619u;
         h = (h ^ (uint32_t) (proc.raw(tenet::pArpOn)->load() > 0.5f)) * 16777619u;
         h = (h ^ (uint32_t) (int) proc.raw(tenet::pArpMode)->load()) * 16777619u;
+        h = (h ^ (uint32_t) (int) proc.raw(tenet::pPhrase)->load()) * 16777619u;
+        h = (h ^ (uint32_t) (int) proc.raw(tenet::pPhraseKey)->load()) * 16777619u;
         const int step = proc.engine.dispArpStep.load();
         if (h != hash || step != shownStep) { hash = h; shownStep = step; repaint(); }
     }
     void paint(juce::Graphics& g) override {
+        if (const auto* ph = proc.phrase()) { paintPhrase(g, *ph); return; }
         const auto& lk = Look::of(*this); const auto& pal = lk.pal;
         const bool on = proc.raw(tenet::pArpOn)->load() > 0.5f;
         const bool pitched = (int) proc.raw(tenet::pArpMode)->load() == tenet::amPattern;
@@ -183,6 +188,7 @@ public:
     void mouseDown(const juce::MouseEvent& e) override { paintNote = -1; edit(e, true); }
     void mouseDrag(const juce::MouseEvent& e) override { edit(e, false); }
     bool keyPressed(const juce::KeyPress& k) override {
+        if (proc.phrase() != nullptr) return false;
         const int rung = (int) proc.raw(tenet::stepParam(cursor, tenet::tNote))->load();
         if (k == juce::KeyPress::leftKey) cursor = (cursor + tenet::kArpSteps - 1) % tenet::kArpSteps;
         else if (k == juce::KeyPress::rightKey) cursor = (cursor + 1) % tenet::kArpSteps;
@@ -198,6 +204,48 @@ public:
 
 private:
     static constexpr int kGutter = 34, kTop = 20;
+    // Every note of a fixed sequence at its pitch, as an A minor chord would play it. The notes come from the engine's own function.
+    void paintPhrase(juce::Graphics& g, const tenet::Phrase& ph) {
+        const auto& lk = Look::of(*this); const auto& pal = lk.pal;
+        const bool on = proc.raw(tenet::pArpOn)->load() > 0.5f;
+        const float dim = on ? 1.0f : 0.45f;
+        const int count = (int) ph.steps.size(), perBeat = juce::jmax(2, juce::roundToInt(1.0f / tenet::arpRateBeats((int) proc.raw(tenet::pArpRate)->load())));
+        const int key = (int) proc.raw(tenet::pPhraseKey)->load(), chord[4] = {57, 60, 64, 69};
+        std::vector<std::array<int, 16>> notes((size_t) count); std::vector<int> n((size_t) count);
+        int lo = 127, hi = 0;
+        for (int t = 0; t < count; ++t) {
+            n[(size_t) t] = tenet::phraseNotes(ph, ph.steps[(size_t) t], chord, chord, 4, key, 0, notes[(size_t) t].data(), 16);
+            for (int i = 0; i < n[(size_t) t]; ++i) { lo = juce::jmin(lo, notes[(size_t) t][(size_t) i]); hi = juce::jmax(hi, notes[(size_t) t][(size_t) i]); }
+        }
+        if (hi < lo) return;
+        while (hi - lo < 14) { ++hi; if (hi - lo < 14) --lo; } // a few notes should not fill the height
+        const float top = (float) kTop, bottom = (float) laneY(0) - 6.0f, w = (float) (getWidth() - kGutter) / (float) count, noteH = (bottom - top) / (float) (hi - lo + 1), bar = juce::jmax(4.0f, noteH - 2.0f);
+        auto yOf = [&](int note) { return top + (float) (hi - note) * noteH + (noteH - bar) * 0.5f; };
+        for (int t = 0; t < count; ++t) {
+            const float x = (float) kGutter + w * (float) t; const bool beat = t % perBeat == 0;
+            if (beat) { g.setColour(pal.surface); g.fillRect(x, top, w - 1.0f, bottom - top); }
+            if (t == shownStep && on) { g.setColour(pal.raised); g.fillRect(x, top, w - 1.0f, bottom - top); g.setColour(pal.mod); g.fillRect(x, 2.0f, juce::jmax(2.0f, w - 1.0f), 3.0f); }
+            if (beat || count <= 16) { g.setFont(lk.font(11.5f, beat ? 2 : 0)); g.setColour((beat ? pal.text : pal.muted).withAlpha(dim)); g.drawText(juce::String(t + 1), juce::Rectangle<float>(x + (w - 24.0f) * 0.5f, 6.0f, 24.0f, 12.0f), juce::Justification::centred, false); }
+        }
+        for (int c = (lo + 11) / 12 * 12; c <= hi; c += 12) { // each C, named the way Live does
+            g.setColour(pal.line.withAlpha(0.8f * dim)); g.fillRect((float) kGutter, yOf(c) + bar * 0.5f, (float) (getWidth() - kGutter), 1.0f);
+            g.setFont(lk.font(11.5f, 0)); g.setColour(pal.muted.withAlpha(dim)); g.drawText("C" + juce::String(c / 12 - 2), 0, (int) (yOf(c) + bar * 0.5f) - 8, kGutter - 8, 16, juce::Justification::centredRight, false);
+        }
+        int from = -1; // the step whose notes are still sounding
+        for (int t = 0; t < count; ++t) {
+            const auto& s = ph.steps[(size_t) t]; const float x = (float) kGutter + w * (float) t;
+            if (s.kind == tenet::pkSilent) { from = -1; continue; }
+            if (s.kind == tenet::pkHold) { if (from >= 0) for (int i = 0; i < n[(size_t) from]; ++i) { g.setColour(pal.mod.withAlpha(0.4f * dim)); g.fillRect(x - 2.0f, yOf(notes[(size_t) from][(size_t) i]), w, bar); } continue; }
+            if (s.slide && from >= 0 && n[(size_t) from] > 0 && n[(size_t) t] > 0) {
+                g.setColour(pal.text.withAlpha(0.8f * dim)); g.drawLine(x - w * 0.35f, yOf(notes[(size_t) from][0]) + bar * 0.5f, x + 3.0f, yOf(notes[(size_t) t][0]) + bar * 0.5f, 1.5f);
+            }
+            const float loud = juce::jmap((float) juce::jlimit(45, 115, s.velocity), 45.0f, 115.0f, 0.4f, 1.0f);
+            for (int i = 0; i < n[(size_t) t]; ++i) { g.setColour(pal.mod.withAlpha(loud * dim)); g.fillRect(x + 1.0f, yOf(notes[(size_t) t][(size_t) i]), juce::jmax(2.0f, w - 3.0f), bar); }
+            from = t;
+        }
+        g.setFont(lk.font(11.5f, 0)); g.setColour(pal.muted.withAlpha(dim));
+        g.drawText("Fixed steps, drawn for an A minor chord. Press New pattern to go back to a grid you can edit.", kGutter, laneY(0), getWidth() - kGutter, rowH(), juce::Justification::centredLeft, false);
+    }
     int rowH() const { return juce::jmax(8, (getHeight() - kTop - 5) / (tenet::kArpRungs + 2)); }
     float colW() const { return (float) (getWidth() - kGutter) / (float) tenet::kArpSteps; }
     float colX(int t) const { return (float) kGutter + colW() * (float) t; }
@@ -205,7 +253,7 @@ private:
     int laneY(int which) const { return kTop + tenet::kArpRungs * rowH() + 5 + which * rowH(); }
     void toggle(int step, int which) { proc.setParam(tenet::stepParam(step, which), proc.raw(tenet::stepParam(step, which))->load() > 0.5f ? 0.0f : 1.0f); }
     void edit(const juce::MouseEvent& e, bool first) {
-        if (e.x < kGutter) return;
+        if (e.x < kGutter || proc.phrase() != nullptr) return;
         const int t = juce::jlimit(0, tenet::kArpSteps - 1, (int) ((float) (e.x - kGutter) / colW()));
         cursor = t;
         if (e.y >= laneY(0)) { if (first) toggle(t, e.y >= laneY(1) ? tenet::tTie : tenet::tAccent); return; }
@@ -243,6 +291,8 @@ public:
         const juce::ScopedValueSetter<bool> quiet(following, true);
         if (row < 0) deselectAllRows(); else if (row != getSelectedRow()) selectRow(row);
     }
+    // The pattern is chosen before the list has a size when the window opens on this page.
+    void resized() override { juce::ListBox::resized(); if (getSelectedRow() >= 0) scrollToEnsureRowIsOnscreen(getSelectedRow()); }
     int getNumRows() override { return (int) rows.size(); }
     juce::String getNameForRow(int r) override { return juce::isPositiveAndBelow(r, (int) rows.size()) ? rows[(size_t) r].name : juce::String(); }
     void paintListBoxItem(int r, juce::Graphics& g, int w, int h, bool selected) override {

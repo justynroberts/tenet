@@ -63,6 +63,8 @@ public:
     void stepPattern(int delta);
     int patternIndex() const;           // -1 once the grid or its settings have been edited
     juce::String patternName() const;
+    // The fixed sequence that is playing instead of the grid, or null.
+    const tenet::Phrase* phrase() const { const auto& all = tenet::phrases(); const int i = (int) rawParams[(size_t) tenet::pPhrase]->load(); return i >= 1 && i <= (int) all.size() ? &all[(size_t) (i - 1)] : nullptr; }
     void selectTable(int osc, int index);
     std::atomic<bool> keepPattern{true}; // saved with the state
     std::atomic<bool> patternOwned{false}; // a pattern has run or been edited here; saved with the state
