@@ -144,7 +144,8 @@ public:
         const bool pitched = (int) proc.raw(tenet::pArpMode)->load() == tenet::amPattern;
         const int len = (int) proc.raw(tenet::pArpLen)->load();
         const float dim = on ? 1.0f : 0.45f;
-        g.setFont(lk.font(10.5f, 0));
+        const int kRow = rowH();
+        g.setFont(lk.font(11.5f, 0));
         for (int r = 0; r < tenet::kArpRungs; ++r) { g.setColour(pal.muted.withAlpha(dim)); g.drawText(juce::String(tenet::kArpRungs - r), 0, rowY(r), kGutter - 8, kRow, juce::Justification::centredRight, false); }
         g.setColour(pal.muted.withAlpha(dim));
         g.drawText("acc", 0, laneY(0), kGutter - 8, kRow, juce::Justification::centredRight, false);
@@ -158,7 +159,7 @@ public:
             // the beat's first step sits on a lifted ground; the playing step is lifted further
             if (t % 4 == 0) { g.setColour(pal.surface); g.fillRect(x, (float) rowY(0), w - 1.0f, (float) (laneY(1) + kRow - rowY(0))); }
             if (t == shownStep && on) { g.setColour(pal.raised); g.fillRect(x, (float) rowY(0), w - 1.0f, (float) (laneY(1) + kRow - rowY(0))); g.setColour(pal.mod); g.fillRect(x, 2.0f, w - 1.0f, 3.0f); }
-            g.setFont(lk.font(10.5f, t % 4 == 0 ? 2 : 0)); g.setColour((t % 4 == 0 ? pal.text : pal.muted).withAlpha(a));
+            g.setFont(lk.font(11.5f, t % 4 == 0 ? 2 : 0)); g.setColour((t % 4 == 0 ? pal.text : pal.muted).withAlpha(a));
             g.drawText(juce::String(t + 1), (int) x, 6, (int) w - 1, 12, juce::Justification::centred, false);
             for (int r = 0; r < tenet::kArpRungs; ++r) { g.setColour(pal.line.withAlpha(0.55f * a)); g.fillRect(x + 3.0f, (float) rowY(r) + (float) kRow - 1.0f, w - 7.0f, 1.0f); }
             const int sounding = tie ? prevRung : rung;
@@ -170,7 +171,8 @@ public:
             }
             prevRung = sounding;
             auto lane = [&](int which, bool set) {
-                const juce::Rectangle<float> box(x + w * 0.5f - 4.5f, (float) laneY(which) + (float) kRow * 0.5f - 4.5f, 8.0f, 8.0f);
+                const float side = juce::jlimit(8.0f, 14.0f, (float) kRow * 0.3f);
+                const juce::Rectangle<float> box(x + (w - 1.0f - side) * 0.5f, (float) laneY(which) + ((float) kRow - side) * 0.5f, side, side);
                 g.setColour((set ? pal.text : pal.line).withAlpha(a));
                 if (set) g.fillRect(box); else g.drawRect(box, 1.0f);
             };
@@ -195,18 +197,19 @@ public:
     void focusLost(FocusChangeType) override { repaint(); }
 
 private:
-    static constexpr int kGutter = 34, kTop = 20, kRow = 14;
+    static constexpr int kGutter = 34, kTop = 20;
+    int rowH() const { return juce::jmax(8, (getHeight() - kTop - 5) / (tenet::kArpRungs + 2)); }
     float colW() const { return (float) (getWidth() - kGutter) / (float) tenet::kArpSteps; }
     float colX(int t) const { return (float) kGutter + colW() * (float) t; }
-    int rowY(int r) const { return kTop + r * kRow; }
-    int laneY(int which) const { return kTop + tenet::kArpRungs * kRow + 5 + which * kRow; }
+    int rowY(int r) const { return kTop + r * rowH(); }
+    int laneY(int which) const { return kTop + tenet::kArpRungs * rowH() + 5 + which * rowH(); }
     void toggle(int step, int which) { proc.setParam(tenet::stepParam(step, which), proc.raw(tenet::stepParam(step, which))->load() > 0.5f ? 0.0f : 1.0f); }
     void edit(const juce::MouseEvent& e, bool first) {
         if (e.x < kGutter) return;
         const int t = juce::jlimit(0, tenet::kArpSteps - 1, (int) ((float) (e.x - kGutter) / colW()));
         cursor = t;
         if (e.y >= laneY(0)) { if (first) toggle(t, e.y >= laneY(1) ? tenet::tTie : tenet::tAccent); return; }
-        const int r = juce::jlimit(0, tenet::kArpRungs - 1, (e.y - kTop) / kRow), rung = tenet::kArpRungs - r;
+        const int r = juce::jlimit(0, tenet::kArpRungs - 1, (e.y - kTop) / rowH()), rung = tenet::kArpRungs - r;
         const int cur = (int) proc.raw(tenet::stepParam(t, tenet::tNote))->load();
         if (first) paintNote = cur == rung ? 0 : 1; // first click decides whether this drag writes notes or rests
         const int want = paintNote == 0 ? (cur == rung ? 0 : cur) : rung;
@@ -214,6 +217,50 @@ private:
         if (paintNote == 1 && proc.raw(tenet::stepParam(t, tenet::tTie))->load() > 0.5f) proc.setParam(tenet::stepParam(t, tenet::tTie), 0.0f);
     }
     TenetProcessor& proc; uint32_t hash = 0; int shownStep = -2, cursor = 0, paintNote = -1;
+};
+
+// Every named pattern under its group. One click plays it; the sound is left alone.
+class PatternList : public juce::ListBox, private juce::ListBoxModel {
+public:
+    explicit PatternList(TenetProcessor& p) : proc(p) {
+        setTitle("Patterns"); setModel(this); setRowHeight(20); setWantsKeyboardFocus(true);
+        setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        const auto& all = tenet::namedPatterns();
+        juce::StringArray groups; for (const auto& n : all) groups.addIfNotAlreadyThere(n.group);
+        for (const auto& grp : groups) {
+            rows.push_back({-1, grp});
+            for (int i = 0; i < (int) all.size(); ++i) if (grp == all[(size_t) i].group) rows.push_back({i, all[(size_t) i].name});
+        }
+        updateContent();
+    }
+    void themeChanged() { getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId, Look::of(*this).pal.line); repaint(); }
+    // Follows a pattern chosen anywhere else, and shows nothing chosen once the grid has been edited.
+    void tick() {
+        const int now = proc.patternIndex();
+        if (now == shown) return;
+        shown = now;
+        int row = -1; for (int r = 0; r < (int) rows.size(); ++r) if (now >= 0 && rows[(size_t) r].index == now) row = r;
+        const juce::ScopedValueSetter<bool> quiet(following, true);
+        if (row < 0) deselectAllRows(); else if (row != getSelectedRow()) selectRow(row);
+    }
+    int getNumRows() override { return (int) rows.size(); }
+    juce::String getNameForRow(int r) override { return juce::isPositiveAndBelow(r, (int) rows.size()) ? rows[(size_t) r].name : juce::String(); }
+    void paintListBoxItem(int r, juce::Graphics& g, int w, int h, bool selected) override {
+        if (!juce::isPositiveAndBelow(r, (int) rows.size())) return;
+        const auto& lk = Look::of(*this); const auto& pal = lk.pal; const Row& row = rows[(size_t) r];
+        if (row.index < 0) { g.setFont(lk.font(12.5f, 2)); g.setColour(pal.text); g.drawText(row.name, 0, 0, w, h, juce::Justification::centredLeft, true); return; }
+        if (selected) { g.setColour(pal.raised); g.fillRect(0, 0, w, h); g.setColour(pal.mod); g.fillRect(0, 0, 3, h); }
+        g.setFont(lk.font(11.5f, selected ? 1 : 0)); g.setColour(selected ? pal.text : pal.muted);
+        g.drawText(row.name, 12, 0, w - 12, h, juce::Justification::centredLeft, true);
+    }
+    void selectedRowsChanged(int r) override {
+        if (following || !juce::isPositiveAndBelow(r, (int) rows.size()) || rows[(size_t) r].index < 0) return;
+        shown = rows[(size_t) r].index; proc.loadPattern(shown);
+    }
+    void paintOverChildren(juce::Graphics& g) override { focusRing(g, *this, getLocalBounds().toFloat().reduced(0.5f)); }
+private:
+    struct Row { int index; juce::String name; };
+    TenetProcessor& proc; std::vector<Row> rows; int shown = -2; bool following = false;
 };
 
 // Filter response drawn over the live output spectrum. Drag: left-right cutoff, up-down resonance.

@@ -57,13 +57,16 @@ public:
     juce::String saveUserPatch(const juce::String& name);
     bool loadUserPatch(const juce::String& name);
     void stepPatch(int delta);
-    // Patterns are picked on their own. With keepPattern on, a running pattern also survives a change of sound.
+    // Patterns are picked on their own. With keepPattern on, a sound only brings its pattern while there is none yet:
+    // once one has run or been edited it stays as it is, on or off, whatever sound is chosen.
     void loadPattern(int index);
     void stepPattern(int delta);
     int patternIndex() const;           // -1 once the grid or its settings have been edited
     juce::String patternName() const;
     void selectTable(int osc, int index);
     std::atomic<bool> keepPattern{true}; // saved with the state
+    std::atomic<bool> patternOwned{false}; // a pattern has run or been edited here; saved with the state
+    std::atomic<int> uiPage{0};            // 0 sound, 1 pattern; lasts while the plugin is loaded
     std::atomic<float>* raw(int paramId) const { return rawParams[(size_t) paramId]; }
     juce::RangedAudioParameter* param(int paramId) const { return ranged[(size_t) paramId]; }
     void setParam(int paramId, float realValue);
@@ -79,6 +82,7 @@ public:
 
 private:
     void timerCallback() override;
+    bool holdsPattern() const { return keepPattern.load() && (patternOwned.load() || rawParams[(size_t) tenet::pArpOn]->load() > 0.5f); }
     void install(int osc, std::unique_ptr<tenet::Wavetable> wt, bool user, const juce::String& name, int factoryIndex);
     void installFactorySync(int osc, int index);
     void requestFactory(int osc, int index);

@@ -4,7 +4,7 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 
 ![Tenet, night theme](docs/tenet-night.png)
 
-## What is in v0.5
+## What is in v0.6
 
 | Area | What you get |
 |---|---|
@@ -20,6 +20,7 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 | Wavetables | 50 built-in tables, 9 computed and 41 sampled, grouped in the menu as Drawn, Instruments, Digital and Analogue, plus WAV import (2048 samples per frame) |
 | Pattern | Arp with 7 modes and a 16-step grid: rung of the held chord, accent and tie per step. 100 named patterns, and twelve styles that write new grids on demand |
 | Patches | 244 level-matched factory patches, user patches saved as files |
+| Two pages | Sound shows all three oscillators and everything that shapes them. Pattern has the full list of patterns, a large grid and its settings. Both can be picked from the header at any time |
 | UI | Every parameter as a labelled value row, wavetables as ribbon maps, Night and Day themes, resizable from 70% to 200%, and full screen |
 
 ## Build on a Mac
@@ -75,15 +76,17 @@ Tenet was called FinTrance up to v0.2. It keeps the same plugin codes, so projec
 
 ## The pattern generator
 
-Switch Pattern on and hold a chord. The grid has 16 steps and eight rungs: rung 1 is the lowest held note, rung 2 the next, and past the top of the chord the rungs carry on an octave up. So one grid follows whatever chord you play.
+![The pattern page](docs/tenet-pattern.png)
+
+The pattern has its own page and its own browser, apart from the sound. Switch it on in the header and hold a chord. The grid has 16 steps and eight rungs: rung 1 is the lowest held note, rung 2 the next, and past the top of the chord the rungs carry on an octave up. So one grid follows whatever chord you play.
 
 | Control | What it does |
 |---|---|
 | Mode | Pattern plays the grid's rungs. Up, Down, Up-down, Played and Random walk the chord and use the grid for rhythm only. Chord plays every held note on each step |
 | Rate | Step length, from 1/4 to 1/32, with triplets |
 | Style and New pattern | Writes a fresh grid: Rolling, Anthem, Pluck, Offbeat, Gated, Random, Triplet, Psy bass, Stabs, Call, Climb or Euclid. Press again for the next one |
-| Pattern name | Pick a named pattern, or step through them with the arrows. The sound does not change |
-| Keep pattern | On (the default): a new sound plays the pattern you have running. Off: patches bring their own |
+| Pattern list and arrows | Pick a named pattern from the list, or step through them in the header. The sound does not change |
+| Keep pattern | On (the default): once you have a pattern, choosing a sound never changes it or switches it on or off. In a new Tenet the first sound with a pattern brings it along. Off: every sound brings its own |
 | Gate | Note length. At 100% notes overlap, which glides in the Legato voice mode |
 | Swing | Delays every second step |
 | Octaves | Range for the classic modes |

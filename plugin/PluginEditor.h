@@ -11,8 +11,12 @@ public:
     void setFullScreen(bool on);
     bool isFullScreen() const { return full != nullptr && content.getParentComponent() == full.get(); }
 
-    // One fixed panel, scaled as a whole. Four bands: sources, pattern, shaping, routing.
-    static constexpr int kW = 1180, kH = 760, kB1 = 44, kB2 = 252, kB3 = 432, kB4 = 580;
+    // One fixed panel, scaled as a whole, with two pages under one header.
+    // Sound has four bands: oscillators, mix and voice, shaping, routing. Pattern has the list, the grid and its settings.
+    static constexpr int kW = 1180, kH = 760, kB1 = 44, kB2 = 302, kB3 = 414, kB4 = 580;
+    static constexpr int kPatX = 268, kPatY = 564; // where the pattern page is ruled
+    enum Page { kSound, kPattern, kBoth };
+    void showPage(int index);
 
 private:
     struct Content : juce::Component {
@@ -22,7 +26,7 @@ private:
         void mouseDown(const juce::MouseEvent& e) override { 
             if (ed.patchNameArea.contains(e.getPosition())) ed.showPatchMenu();
             else if (ed.patternNameArea.contains(e.getPosition())) ed.showPatternMenu();
-            else for (int o = 0; o < tenet::kNumOscs; ++o) if (ed.oscShown(o) && ed.osc[o].nameArea.contains(e.getPosition())) ed.showTableMenu(o);
+            else if (ed.page == kSound) for (int o = 0; o < tenet::kNumOscs; ++o) if (ed.osc[o].nameArea.contains(e.getPosition())) ed.showTableMenu(o);
         }
     };
     // Covers the display with the panel. The panel itself moves across, so nothing is built twice.
@@ -46,21 +50,22 @@ private:
     void showAbout();
     void savePatchDialog();
     void importTable(int osc);
-    void showOsc(int index);     // B and C share the right-hand panel
-    bool oscShown(int o) const { return o == 0 || o == rightOsc; }
     void showEnv(int index);
     void showLfo(int index);
     void newPattern();
 
-    template <typename T, typename... Args> T* add(Args&&... args) { auto* c = new T(std::forward<Args>(args)...); owned.add(c); content.addAndMakeVisible(c); return c; }
+    template <typename T, typename... Args> T* add(Args&&... args) { auto* c = new T(std::forward<Args>(args)...); owned.add(c); (building == kSound ? soundPage : building == kPattern ? patternPage : content).addAndMakeVisible(c); return c; }
     ui::Bar* bar(int param, const juce::String& label, ui::Role role = ui::Role::Text, int dest = 0, int labelW = 66, int valueW = 52) {
         auto* b = add<ui::Bar>(proc, param, label, role, dest, labelW, valueW); bars.add(b); return b;
     }
-    void caption(const juce::String& text, juce::Rectangle<int> area, bool heading = false) { captions.push_back({text, area, heading}); }
+    void caption(const juce::String& text, juce::Rectangle<int> area, bool heading = false) { captions.push_back({text, area, heading, building}); }
+    void rule(juce::Rectangle<int> area) { rules.push_back({area, building}); }
 
     TenetProcessor& proc;
     ui::Look look;
     Content content{*this};
+    juce::Component soundPage, patternPage; // both cover the content, so everything is placed in its coordinates
+    Page building = kBoth; int page = kSound;
     std::unique_ptr<FullScreen> full;
     juce::OwnedArray<juce::Component> owned;
     juce::Array<ui::Bar*> bars;
@@ -70,11 +75,10 @@ private:
     ui::IconButton *patchPrev = nullptr, *patchNext = nullptr, *patchSave = nullptr, *generate = nullptr, *patternPrev = nullptr, *patternNext = nullptr, *fullButton = nullptr;
     ui::Brand* brand = nullptr; ui::Switch* keepPattern = nullptr;
     juce::Rectangle<int> patchNameArea, patternNameArea;
-    ui::Tabs* themeTabs = nullptr;
+    ui::Tabs *themeTabs = nullptr, *pageTabs = nullptr; ui::PatternList* patterns = nullptr;
     ui::ScopeView* scope = nullptr;
     struct OscUi { ui::Switch* on; ui::IconButton *prev, *next, *import; ui::Choice* warpMode; ui::RibbonView* view; ui::Bar* k[12]; juce::Rectangle<int> nameArea; juce::String shownName; } osc[tenet::kNumOscs] = {};
-    ui::Tabs* oscTabs = nullptr; int rightOsc = 1; ui::Choice* cPlays = nullptr; ui::Switch* cAlone = nullptr;
-    static constexpr int kRightX = 426;
+    ui::Choice* cPlays = nullptr; ui::Switch* cAlone = nullptr;
     ui::Switch *subOn = nullptr, *noiseOn = nullptr; ui::Choice *subShape = nullptr, *voiceMode = nullptr;
     ui::Bar *mixK[8] = {}, *macro[tenet::kNumMacros] = {}, *master = nullptr;
     ui::Switch *arpOn = nullptr, *arpLatch = nullptr; ui::Choice *arpMode = nullptr, *arpRate = nullptr, *arpStyle = nullptr; ui::Bar* arpK[5] = {}; ui::StepGrid* grid = nullptr;
@@ -86,9 +90,9 @@ private:
     ui::Switch *distOn = nullptr, *chOn = nullptr, *dlOn = nullptr, *rvOn = nullptr, *dlSync = nullptr, *dlPing = nullptr;
     ui::Choice* dlDiv = nullptr; ui::Bar* fxK[11] = {}; ui::Bar* dlTime = nullptr;
 
-    juce::String shownPatch, shownPattern; uint32_t matrixHash = 0, patternSeed = 1; int shownVoices = -1;
-    std::vector<juce::Rectangle<int>> rules; // hairlines between sections
-    struct Caption { juce::String text; juce::Rectangle<int> area; bool heading; }; std::vector<Caption> captions;
+    juce::String shownPatch, shownPattern; bool shownArpOn = false; uint32_t matrixHash = 0, patternSeed = 1; int shownVoices = -1;
+    struct Rule { juce::Rectangle<int> area; Page page; }; std::vector<Rule> rules; // hairlines between sections
+    struct Caption { juce::String text; juce::Rectangle<int> area; bool heading; Page page; }; std::vector<Caption> captions;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TenetEditor)
 };
