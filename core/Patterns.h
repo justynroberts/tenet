@@ -5,7 +5,7 @@
 
 namespace tenet {
 
-inline bool isPatternParam(int id) { return id >= pArpOn && id < pPatternEnd; }
+inline bool isPatternParam(int id) { return (id >= pArpOn && id < pPatternEnd) || id == pPhrase || id == pPhraseKey; }
 
 struct NamedPattern {
     const char* name;
@@ -14,10 +14,17 @@ struct NamedPattern {
     int mode = amPattern, rate = 3;
     float gate = 0.55f, swing = 0;
     int length = 16, rise = 0;
+    int phrase = 0; // 1 and up: a fixed sequence from Phrases.h, and the grid is not used
+    // Latch and the key stay as the player has them. A fixed sequence leaves the grid and its settings alone too.
+    bool sets(int id) const {
+        if (!isPatternParam(id) || id == pArpLatch || id == pArpStyle || id == pPhraseKey) return false;
+        return phrase == 0 || id == pArpOn || id == pArpRate || id == pArpGate || id == pArpSwing || id == pArpRise || id == pPhrase;
+    }
 };
 
 inline const std::vector<NamedPattern>& namedPatterns() {
-    static const std::vector<NamedPattern> p = {
+    static const std::vector<NamedPattern> all = [] {
+    std::vector<NamedPattern> p = {
         // ---- rolling 16ths ----
         {"Roller", "Rolling", "1! 3 2 3  1! 4 2 4  1! 3 2 3  2! 5 3 4"},
         {"Sky Climber", "Rolling", "1! 2 3 2  1! 3 4 3  2! 3 4 3  2! 4 5 4", amPattern, 3, 0.5f, 0, 16, 4},
@@ -125,14 +132,36 @@ inline const std::vector<NamedPattern>& namedPatterns() {
         {"Played with Gaps", "Walk", "1! . 1 1  . 1 . 1  1! . 1 1  . 1 1 .", amPlayed, 3, 0.45f},
         {"Triplet Walk", "Walk", "1! 1 1  1! 1 1  1! 1 1  1! 1 1", amUpDown, 4, 0.5f, 0, 12},
         {"Loose Change", "Walk", "1! 1 . 1  . 1! . 1  1 . 1! .  1 . 1 .", amRandom, 5, 0.45f},
+        // ---- added in 0.7 ----
+        {"Straight Sixteens", "Bass", "1 1 1 1  1 1 1 1  1 1 1 1  1 1 1 1", amPattern, 3, 0.9f, 0, 16},
+        {"Four Up", "Runs", "1 2 3 4  1 2 3 4  1 2 3 4  1 2 3 4", amPattern, 3, 0.5f, 0, 16},
+        {"Four Down", "Runs", "4 3 2 1  4 3 2 1  4 3 2 1  4 3 2 1", amPattern, 3, 0.5f, 0, 16},
+        {"Three Up", "Runs", "1 2 3 1  2 3 1 2  3 1 2 3  1 2 3 2", amPattern, 3, 0.5f, 0, 16},
+        {"Three Down", "Runs", "3 2 1 3  2 1 3 2  1 3 2 1  3 2 1 2", amPattern, 3, 0.5f, 0, 16},
+        {"Three Up and Down", "Runs", "1 2 3 2  1 2 3 2  1 2 3 2  1 2 3 2", amPattern, 3, 0.5f, 0, 16},
+        {"Classic Gate", "Chords", "1 1 1 _  1 1 1 _", amChord, 3, 0.33f, 0, 8},
+        {"Dancefloor Answer", "Chords", ". . 1 .  1 1 . .  1 . . 1  . . 1 .", amChord, 3, 0.74f, 0, 16},
+        {"Pairs", "Chords", "1 1 . 1  1 . 1 1  . 1 1 .  1 . 1 .", amChord, 3, 0.5f, 0, 16},
+        {"Five Then Eighths", "Chords", "1 1 1 1  1 . 1 .  1 . 1 .  1 . 1 .", amChord, 3, 0.5f, 0, 16},
+        {"Small Bells Falling", "Arps", "3 2 1 3  2 1 3 2", amPattern, 1, 0.31f, 0, 8},
+        {"Offbeat Short", "Bass", ". . 1 .", amPattern, 3, 0.72f, 0, 4},
+        {"Offbeat Double", "Bass", ". . 1 1", amPattern, 3, 0.72f, 0, 4},
+        {"Drift", "Bass", ". . . 1  . . 1 _", amPattern, 3, 1.0f, 0, 8},
+        {"Drift Three", "Bass", ". 1 . 1  . . 1 _", amPattern, 3, 0.95f, 0, 8},
+        {"Techno Pairs", "Bass", "1 1 . 1  1 . 1 1  . 1 1 .  1 . 1 .", amPattern, 3, 0.72f, 0, 16},
+        {"Techno Push", "Bass", "1 1 1 1  1 . 1 .  1 . 1 .  1 . 2 .", amPattern, 3, 0.79f, 0, 16},
+        {"Trance Step", "Bass", ". . 1 1  . . 1 .", amPattern, 3, 0.77f, 0, 8},
     };
+    for (int i = 0; i < (int) phrases().size(); ++i) { const Phrase& f = phrases()[(size_t) i]; p.push_back({f.name, f.group, "", amPattern, f.rate, f.gate, 0, (int) f.steps.size(), 0, i + 1}); }
     return p;
+    }();
+    return all;
 }
 
-// Every pattern parameter a named pattern sets, in id order from pArpMode. Latch is left as the player has it.
+// Writes every pattern parameter; only the ones np.sets() names are meant to be used.
 inline void applyNamedPattern(const NamedPattern& np, float* params) {
     params[pArpOn] = 1; params[pArpMode] = (float) np.mode; params[pArpRate] = (float) np.rate;
-    params[pArpGate] = np.gate; params[pArpSwing] = np.swing; params[pArpOct] = 1; params[pArpLen] = (float) np.length; params[pArpRise] = (float) np.rise;
+    params[pArpGate] = np.gate; params[pArpSwing] = np.swing; params[pArpOct] = 1; params[pArpLen] = (float) std::min(np.length, kArpSteps); params[pArpRise] = (float) np.rise; params[pPhrase] = (float) np.phrase;
     int step = 0;
     for (const char* c = np.grid; *c && step < kArpSteps; ++c) {
         if (*c == ' ') continue;
@@ -157,10 +186,11 @@ inline int matchPattern(const float* params) {
     std::vector<float> want((size_t) kNumParams);
     const auto& all = namedPatterns();
     for (int i = 0; i < (int) all.size(); ++i) {
+        if ((int) params[pPhrase] != all[(size_t) i].phrase) continue;
         applyNamedPattern(all[(size_t) i], want.data());
         bool same = true;
         for (int id = pArpMode; id < pPatternEnd && same; ++id)
-            if (id != pArpStyle) same = std::abs(params[id] - want[(size_t) id]) < 0.002f;
+            if (all[(size_t) i].sets(id)) same = std::abs(params[id] - want[(size_t) id]) < 0.002f;
         if (same) return i;
     }
     return -1;

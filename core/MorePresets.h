@@ -303,7 +303,7 @@ inline PatchType expandShortPatch(const ShortPatch& sp) {
     if (!pattern.empty()) {
         const int i = findPattern(pattern);
         if (i < 0) bad = true;
-        else { std::vector<float> v((size_t) kNumParams, 0.0f); applyNamedPattern(namedPatterns()[(size_t) i], v.data()); for (int id = pArpOn; id < pPatternEnd; ++id) if (id != pArpLatch && id != pArpStyle) put(id, v[(size_t) id]); }
+        else { std::vector<float> v((size_t) kNumParams, 0.0f); applyNamedPattern(namedPatterns()[(size_t) i], v.data()); for (int id = 0; id < kNumParams; ++id) if (namedPatterns()[(size_t) i].sets(id)) put(id, v[(size_t) id]); }
     }
     if (bad) out.values.push_back({"unreadable", 0.0f});
     return out;

@@ -93,6 +93,7 @@ void TenetEditor::build() {
     patterns = add<ui::PatternList>(proc);
     arpLatch = add<ui::Switch>(proc, pArpLatch, "Latch");
     arpMode = add<ui::Choice>(proc, pArpMode); arpRate = add<ui::Choice>(proc, pArpRate); arpStyle = add<ui::Choice>(proc, pArpStyle);
+    arpKey = add<ui::Choice>(proc, pPhraseKey); arpKey->setTooltip("For patterns written in a key: the key their fixed notes and scale steps are in");
     keepPattern = add<ui::Switch>("Keep pattern", "On: choosing a sound never changes your pattern. Off: sounds bring their own pattern.");
     keepPattern->setToggleState(proc.keepPattern.load(), juce::dontSendNotification);
     keepPattern->onClick = [this] { proc.keepPattern.store(keepPattern->getToggleState()); content.repaint(); };
@@ -161,6 +162,7 @@ void TenetEditor::newPattern() {
         proc.setParam(stepParam(t, tAccent), steps[t].accent ? 1.0f : 0.0f);
         proc.setParam(stepParam(t, tTie), steps[t].tie ? 1.0f : 0.0f);
     }
+    proc.setParam(pPhrase, 0); // back from a fixed sequence to the grid
     proc.setParam(pArpMode, (float) (arpStyleIsChord(style) ? amChord : amPattern));
     if (proc.raw(pArpOn)->load() < 0.5f) proc.setParam(pArpOn, 1.0f);
 }
@@ -217,7 +219,8 @@ void TenetEditor::layout() {
     caption("Play", {284, kPatY + 10, 80, 20}, true);
     caption("Mode", {284, kPatY + 42, 56, 20}); arpMode->setBounds(344, kPatY + 42, 136, 20);
     caption("Rate", {284, kPatY + 70, 56, 20}); arpRate->setBounds(344, kPatY + 70, 136, 20);
-    arpLatch->setBounds(284, kPatY + 98, 80, 20);
+    caption("Key", {284, kPatY + 98, 56, 20}); arpKey->setBounds(344, kPatY + 98, 136, 20);
+    arpLatch->setBounds(284, kPatY + 126, 80, 20);
     caption("Feel", {512, kPatY + 10, 80, 20}, true);
     rows({arpK[0], arpK[1], arpK[3], arpK[2], arpK[4]}, 512, kPatY + 44, 256, 24);
     caption("Write a new one", {800, kPatY + 10, 160, 20}, true);
@@ -404,7 +407,11 @@ void TenetEditor::timerCallback() {
     if (dsync) caption("Time", {656, kB4 + 31, 60, 18});
     // the pitched lanes only matter in Pattern mode; octaves only in the classic modes
     const int mode = (int) proc.raw(pArpMode)->load();
-    arpK[2]->setEnabled(mode != amPattern && mode != amChord);
+    // a fixed sequence brings its own notes and length, so only its timing, gate, swing and rise are left to set
+    const auto* ph = proc.phrase();
+    auto usable = [](juce::Component* c, bool on) { if (c->isEnabled() != on) { c->setEnabled(on); c->setAlpha(on ? 1.0f : 0.4f); } };
+    usable(arpMode, ph == nullptr); usable(arpK[3], ph == nullptr); usable(arpKey, ph != nullptr && ph->usesKey());
+    arpK[2]->setEnabled(ph == nullptr && mode != amPattern && mode != amChord);
     if (themeTabs->current() != proc.uiTheme.load()) { themeTabs->setCurrent(proc.uiTheme.load(), false); look.setNight(proc.uiTheme.load() == 0); applyTheme(); }
 }
 

@@ -197,7 +197,13 @@ private:
     double arpPos = 0, arpGateOff = 1e300;
     long long arpLastStep = kNoStep;
     bool hostPlaying = false, arpWasOn = false;
-    int arpLastRung = 1;
+    int arpLastRung = 1, arpLastPhraseStep = 0;
+    const std::vector<Phrase>& phraseList = phrases(); // built here, so the audio thread never has to
+
+    const Phrase* currentPhrase() const {
+        const int i = (int) params[pPhrase];
+        return i >= 1 && i <= (int) phraseList.size() && !phraseList[(size_t) (i - 1)].steps.empty() ? &phraseList[(size_t) (i - 1)] : nullptr;
+    }
     bool nextC = true, nextRest = true;
 
     void arpRelease() { for (int i = 0; i < arpNoteCount; ++i) playOff(arpNotes[i]); arpNoteCount = 0; }
@@ -222,24 +228,26 @@ private:
         const double swing = (double) params[pArpSwing] * 0.5 * S; // late 16ths, up to 3/8 of a step
         long long k = (long long) std::floor(arpPos / S);
         if ((k & 1) && arpPos < (double) k * S + swing) --k;
-        const int len = std::clamp((int) params[pArpLen], 1, kArpSteps);
+        const Phrase* ph = currentPhrase();
+        const int len = ph ? (int) ph->steps.size() : std::clamp((int) params[pArpLen], 1, kArpSteps);
         if (k != arpLastStep) {
             const int step = (int) (((k % len) + len) % len);
-            const int rung = (int) params[stepParam(step, tNote)];
-            const bool accent = params[stepParam(step, tAccent)] > 0.5f, tie = params[stepParam(step, tTie)] > 0.5f;
+            const PhraseStep* ps = ph ? &ph->steps[(size_t) step] : nullptr;
+            const int rung = ps ? (ps->kind == pkSilent ? 0 : 1) : (int) params[stepParam(step, tNote)];
+            const bool accent = ps ? ps->velocity >= 104 : params[stepParam(step, tAccent)] > 0.5f, tie = ps ? ps->kind == pkHold : params[stepParam(step, tTie)] > 0.5f;
             const float gate = params[pArpGate];
             if (!(tie && arpNoteCount > 0)) {
                 int old[kHeld]; const int oldCount = arpNoteCount;
                 std::copy(arpNotes, arpNotes + oldCount, old);
-                const bool legato = gate >= 0.995f; // full gate overlaps notes, which glides in the legato voice mode
+                const bool legato = gate >= 0.995f || (ps && ps->slide); // full gate overlaps notes, which glides in the legato voice mode
                 if (!legato) arpRelease();
                 arpNoteCount = 0;
-                if (rung > 0 && !tie) { splitNote(k, accent); arpTrigger(step, rung, accent); arpLastRung = rung; }
+                if (rung > 0 && !tie) { splitNote(k, accent); if (ph) phraseTrigger(*ph, step, step, k); else arpTrigger(step, rung, accent); arpLastRung = rung; arpLastPhraseStep = step; }
                 else if (rung == 0 && params[oscParam(2, oOn)] > 0.5f && (int) params[pCPlays] == cpRests) {
                     // C fills the gap with the note before it. The walking modes do not move on.
                     const int seq = arpSeq; arpSeq = std::max(0, arpSeq - 1);
                     nextC = true; nextRest = false;
-                    arpTrigger(step, arpLastRung, accent);
+                    if (ph) phraseTrigger(*ph, step, std::min(arpLastPhraseStep, len - 1), k); else arpTrigger(step, arpLastRung, accent);
                     arpSeq = seq;
                 }
                 nextC = nextRest = true;
@@ -247,7 +255,7 @@ private:
             }
             const double start = (double) k * S + ((k & 1) ? swing : 0.0);
             const int next = (step + 1) % len;
-            const bool nextTies = params[stepParam(next, tTie)] > 0.5f;
+            const bool nextTies = ph ? ph->steps[(size_t) next].kind == pkHold || ph->steps[(size_t) next].slide : params[stepParam(next, tTie)] > 0.5f;
             arpGateOff = (gate >= 0.995f || nextTies) ? 1e300 : start + (double) gate * S;
             arpLastStep = k;
             dispArpStep.store(step, std::memory_order_relaxed);
@@ -275,24 +283,40 @@ private:
         if (nextC && params[pCAlone] > 0.5f) nextRest = false;
     }
 
+    // rise: the whole figure climbs one chord tone per bar, then starts again
+    int riseLift() const { const int bars = (int) params[pArpRise]; return bars > 0 ? (int) (((long long) std::floor(arpPos / 4.0) % bars + bars) % bars) : 0; }
+
+    // Plays step `from` of a fixed sequence; `step` is where the pattern is, for the display.
+    void phraseTrigger(const Phrase& ph, int step, int from, long long k) {
+        const PhraseStep& s = ph.steps[(size_t) from];
+        int played[kHeld], low[kHeld], out[kHeld];
+        float base = 0;
+        for (int i = 0; i < heldCount; ++i) { played[i] = low[i] = held[i].note; base += held[i].velocity; }
+        std::sort(low, low + heldCount);
+        float amount = (float) s.velocity;
+        if (ph.humanise > 0) { Rng r; r.s = ((uint32_t) k + 1u) * 2654435761u | 1u; r.next(); r.next(); amount += r.bi() * (float) ph.humanise; } // the same every time the song plays
+        const float vel = std::clamp(base / (float) heldCount * 0.78f * amount / 96.0f, 0.01f, 1.0f); // 96 is as loud as a plain grid step
+        const int n = phraseNotes(ph, s, low, played, heldCount, (int) params[pPhraseKey], riseLift(), out, kHeld);
+        for (int i = 0; i < n; ++i) sound(step, out[i], vel);
+    }
+
+    void sound(int step, int note, float vel) {
+        if (arpNoteCount < kHeld) arpNotes[arpNoteCount++] = note;
+        playOn(note, vel);
+        const uint32_t c = arpLogCount.load(std::memory_order_relaxed);
+        arpLog[c & 63u] = {step, note, vel};
+        arpLogCount.store(c + 1, std::memory_order_relaxed);
+    }
+
     void arpTrigger(int step, int rung, bool accent) {
         const int n = heldCount, mode = (int) params[pArpMode], oct = std::clamp((int) params[pArpOct], 1, 4), total = n * oct;
         Held sorted[kHeld]; std::copy(held, held + n, sorted);
         std::sort(sorted, sorted + n, [](const Held& a, const Held& b) { return a.note < b.note; });
         float base = 0; for (int i = 0; i < n; ++i) base += held[i].velocity; base /= (float) n;
         const float vel = accent ? std::min(1.0f, base * 1.25f) : base * 0.78f;
-        // rise: the whole figure climbs one chord tone per bar, then starts again
-        const int riseBars = (int) params[pArpRise];
-        const int lift = riseBars > 0 ? (int) (((long long) std::floor(arpPos / 4.0) % riseBars + riseBars) % riseBars) : 0;
+        const int lift = riseLift();
         auto ladder = [&](const Held* src, int r) { return src[r % n].note + 12 * (r / n); };
-        auto play = [&](int note) {
-            note = std::clamp(note, 0, 127);
-            if (arpNoteCount < kHeld) arpNotes[arpNoteCount++] = note;
-            playOn(note, vel);
-            const uint32_t c = arpLogCount.load(std::memory_order_relaxed);
-            arpLog[c & 63u] = {step, note, vel};
-            arpLogCount.store(c + 1, std::memory_order_relaxed);
-        };
+        auto play = [&](int note) { sound(step, std::clamp(note, 0, 127), vel); };
         switch (mode) {
             case amChord: for (int i = 0; i < n; ++i) play(sorted[i].note); break;
             case amPattern: play(ladder(sorted, rung - 1 + lift)); break;

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include "Phrases.h"
 
 namespace tenet {
 
@@ -48,6 +49,8 @@ enum ParamId : int {
     // Added in 0.5. New parameters go at the end, so hosts keep the order they know.
     pOscCBase = pPatternEnd,
     pCPlays = pOscCBase + kOscParamCount, pCAlone,
+    // Added in 0.7: a fixed sequence instead of the grid (0 is the grid), and the key it plays in.
+    pPhrase, pPhraseKey,
     kNumParams
 };
 
@@ -109,6 +112,7 @@ inline float divisionBeats(int i) {
 }
 inline const std::vector<std::string>& arpModeNames() { static const std::vector<std::string> v{"Up", "Down", "Up-down", "Played", "Random", "Chord", "Pattern"}; return v; }
 enum ArpMode { amUp, amDown, amUpDown, amPlayed, amRandom, amChord, amPattern };
+inline const std::vector<std::string>& phraseKeyNames() { static const std::vector<std::string> v{"As written", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}; return v; }
 inline const std::vector<std::string>& arpRateNames() { static const std::vector<std::string> v{"1/4", "1/8", "1/8 T", "1/16", "1/16 T", "1/32"}; return v; }
 inline float arpRateBeats(int i) { static const float b[] = {1.0f, 0.5f, 1.0f / 3, 0.25f, 1.0f / 6, 0.125f}; return b[std::clamp(i, 0, 5)]; }
 inline const std::vector<std::string>& arpStyleNames() { static const std::vector<std::string> v{"Rolling", "Anthem", "Pluck", "Offbeat", "Gated", "Random",
@@ -287,6 +291,8 @@ inline std::vector<ParamDef> build() {
     d[pArpOct] = I("arpOct", "Pattern octaves", 1, 4, 1, "oct");
     d[pArpLen] = I("arpLen", "Pattern length", 1, kArpSteps, kArpSteps, "steps");
     d[pArpRise] = I("arpRise", "Pattern rise", 0, 8, 0, "bars");
+    d[pPhrase] = I("arpPhrase", "Pattern sequence", 0, kMaxPhrases, 0);
+    d[pPhraseKey] = C("arpPhraseKey", "Pattern key", phraseKeyNames(), 0);
     // default grid: a rolling 16th figure over the held chord, accent on each beat
     static const int roll[kArpSteps] = {1, 3, 2, 3, 1, 4, 2, 4, 1, 3, 2, 3, 2, 5, 3, 4};
     for (int t = 0; t < kArpSteps; ++t) {

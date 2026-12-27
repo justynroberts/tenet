@@ -1,5 +1,7 @@
 // Engine acceptance tests. Plain C++, no host needed: build and run.
 #include "../core/Engine.h"
+#include <cstdlib>
+#include <iterator>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -411,8 +413,63 @@ static void testOscC() {
     }
 }
 
-int main() {
-    testOscC(); testPattern(); testTables(); testTuning(); testAliasing(); testMipBoundaries(); testFilter(); testEnvelope(); testVoices(); testImport(); testDeterminism(); testMatrix();
+static void testPhrases() {
+    std::printf("fixed sequences: every one reads, sounds and lets go\n");
+    auto rig = [](int phrase) { auto g = std::make_unique<Rig>(); g->e.setTempo(120); g->e.params[pArpOn] = 1; g->e.params[pPhrase] = (float) phrase; g->e.params[pArpRate] = 3; return g; };
+    auto indexOf = [](const char* name) { for (int i = 0; i < (int) phrases().size(); ++i) if (std::string(name) == phrases()[(size_t) i].name) return i + 1; return 0; };
+    CHECK(phrases().size() == 105, "%d sequences", (int) phrases().size());
+    CHECK((int) phrases().size() <= kMaxPhrases, "more sequences than the parameter can hold");
+    std::vector<PhraseStep> junk;
+    for (const char* bad : {"", "5", "1o", "1@0", "1@200", "x", "1 2q", "~"}) CHECK(!parsePhrase(bad, junk), "'%s' was accepted", bad);
+    for (int i = 0; i < (int) phrases().size(); ++i) {
+        const Phrase& ph = phrases()[(size_t) i];
+        CHECK(!ph.steps.empty(), "%s cannot be read", ph.name);
+        auto g = rig(i + 1); g->e.params[pArpRate] = 5; g->e.params[pArpGate] = ph.gate; // 1/32, so even 64 steps are quick
+        for (int n : {57, 60, 64}) g->e.noteOn(n, 0.8f);
+        g->render(0.1 + (double) ph.steps.size() / 16.0);
+        CHECK(g->e.arpLogCount.load() > 0 && g->finite(4.0f), "%s is silent or runs away", ph.name);
+        for (int n : {57, 60, 64}) g->e.noteOff(n);
+        g->render(1.0);
+        CHECK(g->e.activeVoices() == 0, "%s leaves %d voices sounding", ph.name, g->e.activeVoices());
+    }
+    { // more keys than a chord step can hold, one key, and the ends of the keyboard
+        for (int count : {1, 2, 16}) for (int from : {0, 60, 112}) for (const char* name : {"Pairs Three Deep", "Riff Long Way Round", "Falling over Deep Bass", "Any Note Major"}) {
+            auto g = rig(indexOf(name)); g->e.params[pArpRise] = 8; for (int i = 0; i < count; ++i) g->e.noteOn(std::min(127, from + i), 0.8f);
+            g->render(1.2); bool ok = true; for (uint32_t i = 0; i < std::min(64u, g->e.arpLogCount.load()); ++i) ok = ok && g->e.arpLog[i].note >= 0 && g->e.arpLog[i].note <= 127;
+            CHECK(ok && g->finite(8.0f), "%s with %d keys from %d", name, count, from);
+            g->e.params[pArpOn] = 0; g->render(1.0); CHECK(g->e.activeVoices() == 0, "%s with %d keys from %d leaves notes on", name, count, from);
+        }
+    }
+    { // the key moves the fixed notes, not the held ones
+        auto notes = [&](int key) { auto g = rig(indexOf("Minor Call")); g->e.params[pPhraseKey] = (float) key; g->e.noteOn(60, 0.8f); g->render(1.9); std::vector<int> v; for (uint32_t i = 0; i < g->e.arpLogCount.load(); ++i) v.push_back(g->e.arpLog[i].note); return v; };
+        const auto written = notes(0), inA = notes(10), inC = notes(1);
+        CHECK(written.size() == 6 && written[0] == 53 && written == inA, "written in A: starts on %d", written.empty() ? -1 : written[0]);
+        bool up = inC.size() == written.size(); for (size_t i = 0; up && i < inC.size(); ++i) up = inC[i] == written[i] + 3;
+        CHECK(up, "the key did not move the sequence up to C");
+        auto held = [&](int key) { auto g = rig(indexOf("Octave Pulse")); g->e.params[pPhraseKey] = (float) key; g->e.noteOn(61, 0.8f); g->render(0.05); return g->e.arpLog[0].note; };
+        CHECK(held(0) == 61 && held(1) == 61, "a held note was moved into the key");
+    }
+    { // a slide runs into its note without starting it again in the legato voice mode
+        auto g = rig(indexOf("Acid Switch")); g->e.params[pVoiceMode] = 2; g->e.params[pArpGate] = 0.2f; g->e.noteOn(48, 0.8f);
+        g->render(0.125 * 6.9); // step 6 slides into step 7
+        CHECK(g->e.arpLog[g->e.arpLogCount.load() - 1].step == 6 && g->e.activeVoices() == 1, "the slide broke off");
+    }
+    { // picking a sequence that does not exist falls back to the grid; changing while it runs leaves nothing behind
+        auto g = rig(kMaxPhrases); g->e.noteOn(60, 0.8f); g->render(0.3); CHECK(g->e.arpLogCount.load() > 0, "an unknown sequence is silent");
+        for (int i = 1; i <= (int) phrases().size(); i += 7) { g->e.params[pPhrase] = (float) i; g->render(0.13); g->e.params[pPhrase] = 0; g->render(0.05); }
+        g->e.noteOff(60); g->render(1.0); CHECK(g->e.activeVoices() == 0 && g->finite(4.0f), "switching sequences left notes on");
+    }
+    { // joining in the middle of a 64-step sequence
+        auto g = rig(indexOf("Riff Long Way Round")); g->e.noteOn(60, 0.8f); g->e.setTransport(true, 11.0); g->render(0.02);
+        CHECK(g->e.arpLog[0].step == 44, "beat 11 plays step %d, want 44", g->e.arpLog[0].step);
+    }
+}
+
+int main(int argc, char** argv) {
+    // With two numbers, runs one share of the tests: "tenet_engine_tests 1 3" is the second of three.
+    const int share = argc > 2 ? std::atoi(argv[1]) : 0, shares = argc > 2 ? std::max(1, std::atoi(argv[2])) : 1;
+    void (*const all[])() = {testOscC, testPattern, testPhrases, testTables, testTuning, testAliasing, testMipBoundaries, testFilter, testEnvelope, testVoices, testImport, testDeterminism, testMatrix};
+    for (int i = 0; i < (int) std::size(all); ++i) if (i % shares == share) all[i]();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
