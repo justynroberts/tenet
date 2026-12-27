@@ -181,6 +181,7 @@ void TenetProcessor::selectTable(int osc, int next) {
 }
 
 void TenetProcessor::setParam(int paramId, float realValue) {
+    if (isPatternParam(paramId)) patternOwned.store(true);
     auto* p = ranged[(size_t) paramId];
     p->beginChangeGesture(); p->setValueNotifyingHost(p->convertTo0to1(realValue)); p->endChangeGesture();
 }
@@ -188,6 +189,7 @@ void TenetProcessor::setParam(int paramId, float realValue) {
 void TenetProcessor::timerCallback() {
     const int prog = pendingProgram.exchange(-1);
     if (prog >= 0 && prog < getNumPrograms()) setCurrentProgram(prog);
+    if (rawParams[(size_t) pArpOn]->load() > 0.5f) patternOwned.store(true); // switched on by the host
     const juce::ScopedLock sl(stateLock);
     // a table parameter moved (automation, a click in the editor): build the new table off the message thread
     for (int o = 0; o < kNumOscs; ++o) {
@@ -215,10 +217,11 @@ void TenetProcessor::setCurrentProgram(int index) {
     if (restoring) { currentProgram = index; return; }
     std::vector<float> v((size_t) kNumParams);
     applyPatch(index, v.data());
-    // Keep pattern: a running pattern always stays, and a patch without one never wipes the grid.
-    const bool hold = keepPattern.load() && (rawParams[(size_t) pArpOn]->load() > 0.5f || !patchHasPattern(index));
+    // Keep pattern: your pattern always stays, and a patch without one never wipes the grid.
+    const bool hold = holdsPattern() || (keepPattern.load() && !patchHasPattern(index));
     for (int i = 0; i < kNumParams; ++i) if (!hold || !isPatternParam(i)) ranged[(size_t) i]->setValueNotifyingHost(ranged[(size_t) i]->convertTo0to1(v[(size_t) i]));
     for (int o = 0; o < kNumOscs; ++o) installFactorySync(o, (int) v[(size_t) oscParam(o, oTable)]);
+    if (rawParams[(size_t) pArpOn]->load() > 0.5f) patternOwned.store(true);
     currentProgram = index; currentPatchName = getProgramName(index);
 }
 
@@ -229,6 +232,7 @@ juce::ValueTree TenetProcessor::buildState() {
     state.setProperty("patchName", currentPatchName, nullptr);
     state.setProperty("theme", uiTheme.load(), nullptr);
     state.setProperty("keepPattern", keepPattern.load(), nullptr);
+    state.setProperty("patternOwned", patternOwned.load(), nullptr);
     state.removeChild(state.getChildWithName("Tables"), nullptr);
     juce::ValueTree tables("Tables");
     for (int o = 0; o < kNumOscs; ++o) {
@@ -263,6 +267,7 @@ void TenetProcessor::applyState(const juce::ValueTree& stateIn) {
     currentPatchName = state.getProperty("patchName", getProgramName(currentProgram)).toString();
     uiTheme.store((int) state.getProperty("theme", 0));
     keepPattern.store((bool) state.getProperty("keepPattern", true));
+    patternOwned.store((bool) state.getProperty("patternOwned", false) || rawParams[(size_t) pArpOn]->load() > 0.5f);
     bool restored[kNumOscs] = {};
     for (const auto& t : tables) {
         const int o = (int) t.getProperty("osc", -1), count = (int) t.getProperty("frames", 0);
@@ -325,12 +330,13 @@ bool TenetProcessor::loadUserPatch(const juce::String& name) {
     const auto tree = juce::ValueTree::fromXml(*xml);
     if (!tree.isValid() || !tree.hasType(apvts.state.getType())) return false;
     const int theme = uiTheme.load();
-    const bool keep = keepPattern.load(), hold = keep && rawParams[(size_t) pArpOn]->load() > 0.5f;
+    const bool keep = keepPattern.load(), hold = holdsPattern();
     std::vector<float> pattern;
     for (int i = pArpOn; i < pPatternEnd; ++i) pattern.push_back(rawParams[(size_t) i]->load());
     applyState(tree);
     uiTheme.store(theme); keepPattern.store(keep); // a patch does not change the look or this choice
     if (hold) for (int i = pArpOn; i < pPatternEnd; ++i) ranged[(size_t) i]->setValueNotifyingHost(ranged[(size_t) i]->convertTo0to1(pattern[(size_t) (i - pArpOn)]));
+    patternOwned.store(hold || rawParams[(size_t) pArpOn]->load() > 0.5f);
     const juce::ScopedLock sl(stateLock);
     currentPatchName = name;
     return true;

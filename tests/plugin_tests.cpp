@@ -95,6 +95,10 @@ int main(int argc, char** argv) {
         for (int i : {0, 8, 20, 33, 36, (int) factoryPatches().size() - 1}) { p.setCurrentProgram(i); CHECK(grid(p) == before, "sound %d changed the running pattern", i); }
         p.setParam(pArpOn, 0); const auto off = grid(p); p.setCurrentProgram(2);
         CHECK(grid(p) == off, "a plain sound wiped the grid of a switched-off pattern");
+        for (int i : {33, 36}) { p.setCurrentProgram(i); CHECK(grid(p) == off, "sound %d brought its own pattern back after yours was switched off", i); }
+        { juce::MemoryBlock m; p.getStateInformation(m); TenetProcessor r; r.setStateInformation(m.getData(), (int) m.getSize()); r.setCurrentProgram(33);
+          CHECK(grid(r) == off, "a reloaded project forgot that the pattern was switched off"); }
+        { TenetProcessor fresh; fresh.setCurrentProgram(33); CHECK(fresh.patternName() == "Roller" && fresh.raw(pArpOn)->load() > 0.5f, "a new Tenet did not get its first pattern from the sound"); }
         p.keepPattern.store(false); p.setCurrentProgram(33);
         CHECK(p.patternName() == "Roller" && p.raw(pArpOn)->load() > 0.5f, "Keep off: the patch did not bring its pattern (%s)", p.patternName().toRawUTF8());
         juce::MemoryBlock mb; p.getStateInformation(mb); TenetProcessor q; q.setStateInformation(mb.getData(), (int) mb.getSize());
@@ -147,12 +151,39 @@ int main(int argc, char** argv) {
                 juce::PNGImageFormat png; juce::FileOutputStream fos(out);
                 if (fos.openedOk()) { fos.setPosition(0); fos.truncate(); png.writeImageToStream(img, fos); }
                 CHECK(img.isValid(), "snapshot");
-                auto* tabs = [&]() -> ui::Tabs* { for (auto* c : ed->getChildComponent(0)->getChildren()) if (auto* t = dynamic_cast<ui::Tabs*>(c)) if (t->getTitle() == "Oscillator shown") return t; return nullptr; }();
-                CHECK(tabs != nullptr, "no tabs for B and C");
-                if (tabs) { // the C side of the panel
+                auto* content = ed->getChildComponent(0);
+                // what is on show on this page: nothing may overlap, and nothing may leave the panel
+                auto shown = [&] {
+                    std::vector<juce::Component*> v;
+                    auto take = [&](juce::Component* c) { if (c->isVisible() && c->getTitle() != "Page" && !c->getBounds().isEmpty()) v.push_back(c); };
+                    for (auto* c : content->getChildren()) { if (c->getBounds() == content->getLocalBounds()) { if (c->isVisible()) for (auto* k : c->getChildren()) take(k); } else take(c); }
+                    return v;
+                };
+                auto tidy = [&](const char* where) {
+                    const auto v = shown();
+                    for (size_t i = 0; i < v.size(); ++i) {
+                        CHECK(content->getLocalBounds().contains(v[i]->getBounds()), "%s: %s leaves the panel", where, v[i]->getTitle().toRawUTF8());
+                        for (size_t j = i + 1; j < v.size(); ++j) CHECK(!v[i]->getBounds().intersects(v[j]->getBounds()), "%s: %s overlaps %s", where, v[i]->getTitle().toRawUTF8(), v[j]->getTitle().toRawUTF8());
+                    }
+                };
+                int ribbons = 0; for (auto* c : shown()) if (dynamic_cast<ui::RibbonView*>(c)) ++ribbons;
+                CHECK(ribbons == 3, "%d oscillators on show", ribbons);
+                tidy("sound page");
+                ui::Tabs* tabs = nullptr; for (auto* c : content->getChildren()) if (auto* t = dynamic_cast<ui::Tabs*>(c)) if (t->getTitle() == "Page") tabs = t;
+                CHECK(tabs != nullptr, "no page tabs");
+                if (tabs) {
                     tabs->setCurrent(1, true);
-                    juce::FileOutputStream f2(juce::File(dir).getChildFile(theme == 0 ? "tenet-night-c.png" : "tenet-day-c.png"));
+                    bool grid = false, list = false; for (auto* c : shown()) { grid = grid || dynamic_cast<ui::StepGrid*>(c); list = list || dynamic_cast<ui::PatternList*>(c); }
+                    CHECK(grid && list, "the pattern page has no grid or no list");
+                    tidy("pattern page");
+                    juce::FileOutputStream f2(juce::File(dir).getChildFile(theme == 0 ? "tenet-night-pattern.png" : "tenet-day-pattern.png"));
                     if (f2.openedOk()) { f2.setPosition(0); f2.truncate(); png.writeImageToStream(ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f), f2); }
+                    for (auto* c : shown()) if (auto* l = dynamic_cast<ui::PatternList*>(c)) { // a click in the list changes the pattern only
+                        const float cutoff = p.raw(pFltCutoff)->load(); const juce::String sound = p.patchName();
+                        l->selectRow(2); CHECK(p.patternIndex() >= 0 && p.patternName() == l->getNameForRow(2), "the list loaded %s", p.patternName().toRawUTF8());
+                        CHECK(p.patchName() == sound && same(cutoff, p.raw(pFltCutoff)->load()), "the list changed the sound");
+                    }
+                    tabs->setCurrent(0, true);
                 }
             }
         }

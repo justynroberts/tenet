@@ -7,6 +7,7 @@ TenetEditor::TenetEditor(TenetProcessor& p) : juce::AudioProcessorEditor(&p), pr
     setLookAndFeel(&look);
     look.setNight(proc.uiTheme.load() == 0);
     addAndMakeVisible(content);
+    for (auto* pg : {&soundPage, &patternPage}) { pg->setInterceptsMouseClicks(false, true); pg->setBounds(0, 0, kW, kH); content.addAndMakeVisible(pg); }
     build();
     layout();
     applyTheme();
@@ -31,26 +32,36 @@ TenetEditor::~TenetEditor() {
 }
 
 void TenetEditor::build() {
-    // ---- header ----
+    // ---- header: each tab carries its own browser, so sound and pattern are always picked apart ----
+    building = kBoth;
+    pageTabs = add<ui::Tabs>(juce::StringArray{"Sound", "Pattern"}, "Page"); pageTabs->labelWidth = 60;
+    pageTabs->onChange = [this](int i) { showPage(i); };
     brand = add<ui::Brand>(); brand->onClick = [this] { showAbout(); };
     fullButton = add<ui::IconButton>(BinaryData::fullscreen_svg, BinaryData::fullscreen_svgSize, "Full screen (Esc to leave)");
     fullButton->onClick = [this] { setFullScreen(!isFullScreen()); };
-    patchPrev = add<ui::IconButton>(BinaryData::arrowleft_svg, BinaryData::arrowleft_svgSize, "Previous patch");
-    patchNext = add<ui::IconButton>(BinaryData::arrowright_svg, BinaryData::arrowright_svgSize, "Next patch");
-    patchSave = add<ui::IconButton>(BinaryData::save_svg, BinaryData::save_svgSize, "Save patch");
+    patchPrev = add<ui::IconButton>(BinaryData::arrowleft_svg, BinaryData::arrowleft_svgSize, "Previous sound");
+    patchNext = add<ui::IconButton>(BinaryData::arrowright_svg, BinaryData::arrowright_svgSize, "Next sound");
+    patchSave = add<ui::IconButton>(BinaryData::save_svg, BinaryData::save_svgSize, "Save sound");
     patchPrev->onClick = [this] { proc.stepPatch(-1); };
     patchNext->onClick = [this] { proc.stepPatch(1); };
     patchSave->onClick = [this] { savePatchDialog(); };
     themeTabs = add<ui::Tabs>(juce::StringArray{"Night", "Day"}, "Theme");
     themeTabs->setCurrent(proc.uiTheme.load(), false);
     themeTabs->onChange = [this](int i) { proc.uiTheme.store(i); look.setNight(i == 0); applyTheme(); };
+    arpOn = add<ui::Switch>(proc, pArpOn, "On"); arpOn->setTooltip("Play the pattern, or hold plain notes");
+    arpOn->onClick = [this] { proc.patternOwned.store(true); };
+    patternPrev = add<ui::IconButton>(BinaryData::arrowleft_svg, BinaryData::arrowleft_svgSize, "Previous pattern");
+    patternNext = add<ui::IconButton>(BinaryData::arrowright_svg, BinaryData::arrowright_svgSize, "Next pattern");
+    patternPrev->onClick = [this] { proc.stepPattern(-1); };
+    patternNext->onClick = [this] { proc.stepPattern(1); };
 
     // ---- sources ----
+    building = kSound;
     for (int o = 0; o < kNumOscs; ++o) {
         const Role r = ui::oscRole(o);
         const int d = oscDest(o);
         OscUi& u = osc[o];
-        u.on = add<ui::Switch>(proc, oscParam(o, oOn), o == 0 ? "Osc A" : "", true);
+        u.on = add<ui::Switch>(proc, oscParam(o, oOn), juce::String("Osc ") + "ABC"[o], true);
         u.prev = add<ui::IconButton>(BinaryData::arrowleft_svg, BinaryData::arrowleft_svgSize, "Previous wavetable");
         u.next = add<ui::IconButton>(BinaryData::arrowright_svg, BinaryData::arrowright_svgSize, "Next wavetable");
         u.import = add<ui::IconButton>(BinaryData::folder_svg, BinaryData::folder_svgSize, "Import a wavetable");
@@ -66,8 +77,6 @@ void TenetEditor::build() {
         u.k[8] = bar(oscParam(o, oDetune), "Detune", r, d + 5); u.k[9] = bar(oscParam(o, oBlend), "Blend", r, d + 6);
         u.k[10] = bar(oscParam(o, oWidth), "Width", r);        u.k[11] = bar(oscParam(o, oPhaseRand), "Phase", r);
     }
-    oscTabs = add<ui::Tabs>(juce::StringArray{"Osc B", "Osc C"}, "Oscillator shown");
-    oscTabs->onChange = [this](int i) { showOsc(i + 1); };
     cPlays = add<ui::Choice>(proc, pCPlays); cPlays->setTooltip("Which of the pattern's notes C joins. In the rests: C fills the gaps with the note before");
     cAlone = add<ui::Switch>(proc, pCAlone, "On its own"); cAlone->setTooltip("A, B, sub and noise drop out on the notes C plays");
     subOn = add<ui::Switch>(proc, pSubOn, "Sub", true); subShape = add<ui::Choice>(proc, pSubShape);
@@ -80,24 +89,23 @@ void TenetEditor::build() {
     for (int m = 0; m < kNumMacros; ++m) macro[m] = bar(pMacroBase + m, "Macro " + juce::String(m + 1), Role::Mod, 0, 60, 44);
 
     // ---- pattern ----
-    arpOn = add<ui::Switch>(proc, pArpOn, "Pattern", true); arpLatch = add<ui::Switch>(proc, pArpLatch, "Latch");
+    building = kPattern;
+    patterns = add<ui::PatternList>(proc);
+    arpLatch = add<ui::Switch>(proc, pArpLatch, "Latch");
     arpMode = add<ui::Choice>(proc, pArpMode); arpRate = add<ui::Choice>(proc, pArpRate); arpStyle = add<ui::Choice>(proc, pArpStyle);
-    keepPattern = add<ui::Switch>("Keep pattern", "On: a new sound plays the pattern you have running. Off: patches bring their own pattern.");
+    keepPattern = add<ui::Switch>("Keep pattern", "On: choosing a sound never changes your pattern. Off: sounds bring their own pattern.");
     keepPattern->setToggleState(proc.keepPattern.load(), juce::dontSendNotification);
-    keepPattern->onClick = [this] { proc.keepPattern.store(keepPattern->getToggleState()); };
-    patternPrev = add<ui::IconButton>(BinaryData::arrowleft_svg, BinaryData::arrowleft_svgSize, "Previous pattern");
-    patternNext = add<ui::IconButton>(BinaryData::arrowright_svg, BinaryData::arrowright_svgSize, "Next pattern");
-    patternPrev->onClick = [this] { proc.stepPattern(-1); };
-    patternNext->onClick = [this] { proc.stepPattern(1); };
+    keepPattern->onClick = [this] { proc.keepPattern.store(keepPattern->getToggleState()); content.repaint(); };
     generate = add<ui::IconButton>(BinaryData::shuffle_svg, BinaryData::shuffle_svgSize, "Write a new pattern in this style", "New pattern");
     generate->onClick = [this] { newPattern(); };
-    arpK[0] = bar(pArpGate, "Gate", Role::Mod, 0, 50, 40);  arpK[1] = bar(pArpSwing, "Swing", Role::Mod, 0, 50, 40);
-    arpK[2] = bar(pArpOct, "Octaves", Role::Mod, 0, 56, 34); arpK[3] = bar(pArpLen, "Length", Role::Mod, 0, 50, 40);
-    arpK[4] = bar(pArpRise, "Rise", Role::Mod, 0, 50, 40);
+    arpK[0] = bar(pArpGate, "Gate", Role::Mod, 0, 62, 40);  arpK[1] = bar(pArpSwing, "Swing", Role::Mod, 0, 62, 40);
+    arpK[2] = bar(pArpOct, "Octaves", Role::Mod, 0, 62, 40); arpK[3] = bar(pArpLen, "Length", Role::Mod, 0, 62, 40);
+    arpK[4] = bar(pArpRise, "Rise", Role::Mod, 0, 62, 40);
     grid = add<ui::StepGrid>(proc);
     patternSeed = (uint32_t) juce::Time::getMillisecondCounter() | 1u;
 
     // ---- shaping ----
+    building = kSound;
     fltOn = add<ui::Switch>(proc, pFltOn, "Filter", true); fltType = add<ui::Choice>(proc, pFltType); fltView = add<ui::FilterView>(proc);
     fltK[0] = bar(pFltCutoff, "Cutoff", Role::Text, mdCutoff, 76, 60); fltK[1] = bar(pFltRes, "Resonance", Role::Text, mdRes, 76, 60);
     fltK[2] = bar(pFltDrive, "Drive", Role::Text, mdDrive, 76, 60);    fltK[3] = bar(pFltKey, "Key track", Role::Text, 0, 76, 60);
@@ -123,18 +131,15 @@ void TenetEditor::build() {
     dlTime = bar(pDlTime, "Time"); fxK[5] = bar(pDlFeedback, "Feedback", Role::Text, mdDlFeedback); fxK[6] = bar(pDlTone, "Tone"); fxK[7] = bar(pDlMix, "Mix", Role::Text, mdDlMix);
     rvOn = add<ui::Switch>(proc, pRvOn, "Reverb", true); fxK[8] = bar(pRvSize, "Size"); fxK[9] = bar(pRvDamp, "Damping"); fxK[10] = bar(pRvMix, "Mix", Role::Text, mdRvMix);
     scope = add<ui::ScopeView>(proc); master = bar(pMaster, "Master", Role::Text, 0, 60, 60);
-    showEnv(0); showLfo(0); showOsc(1);
+    showEnv(0); showLfo(0);
+    pageTabs->setCurrent(proc.uiPage.load(), false); showPage(pageTabs->current());
 }
 
-void TenetEditor::showOsc(int index) {
-    rightOsc = index;
-    for (int o = 1; o < kNumOscs; ++o) {
-        const bool v = o == index; const OscUi& u = osc[o];
-        for (juce::Component* c : std::initializer_list<juce::Component*>{u.on, u.prev, u.next, u.import, u.warpMode, u.view}) c->setVisible(v);
-        for (auto* k : u.k) k->setVisible(v);
-    }
-    cPlays->setVisible(index == 2); cAlone->setVisible(index == 2);
-    content.repaint(kRightX, kB1, 394, kB2 - kB1);
+void TenetEditor::showPage(int index) {
+    page = index; proc.uiPage.store(index);
+    soundPage.setVisible(index == kSound); patternPage.setVisible(index == kPattern);
+    if (index == kPattern) { grid->tick(); patterns->tick(); }
+    content.repaint();
 }
 
 void TenetEditor::showEnv(int index) {
@@ -164,66 +169,80 @@ void TenetEditor::layout() {
     rules.clear(); captions.clear();
     const int RH = 15, B1 = kB1, B2 = kB2, B3 = kB3, B4 = kB4;
     auto rows = [&](std::initializer_list<ui::Bar*> list, int x, int y, int w, int pitch = 15) { int i = 0; for (auto* b : list) b->setBounds(x, y + (i++) * pitch, w, RH); };
-    // header: name | patch | full screen, theme
-    brand->setBounds(16, 4, 126, 36); fullButton->setBounds(1030, 11, 22, 22);
-    patchPrev->setBounds(150, 11, 22, 22); patchNext->setBounds(172, 11, 22, 22);
-    patchNameArea = {204, 4, 330, 36}; patchSave->setBounds(538, 11, 22, 22);
-    themeTabs->setBounds(1064, 10, 100, 24);
-    for (int y : {B1, B2, B3, B4}) rules.push_back({0, y, kW, 1});
+    // header: name | sound and its browser | pattern and its browser | full screen, theme
+    building = kBoth;
+    const int sx = 164, px = 584;
+    brand->setBounds(16, 4, 126, 36); pageTabs->setBounds(sx, 2, 840, 40);
+    patchPrev->setBounds(sx + 62, 11, 22, 22); patchNext->setBounds(sx + 84, 11, 22, 22);
+    patchNameArea = {sx + 114, 4, 262, 36}; patchSave->setBounds(sx + 380, 11, 22, 22);
+    arpOn->setBounds(px + 72, 12, 40, 20); patternPrev->setBounds(px + 116, 11, 22, 22); patternNext->setBounds(px + 138, 11, 22, 22);
+    patternNameArea = {px + 168, 4, 240, 36};
+    fullButton->setBounds(1030, 11, 22, 22); themeTabs->setBounds(1064, 10, 100, 24);
+    rule({0, B1, kW, 1});
 
-    // ---- sources ----
+    // ---- sources: three equal panels; C gives up some of its ribbon for the row on sharing the pattern ----
+    building = kSound;
+    for (int y : {B2, B3, B4}) rule({0, y, kW, 1});
     for (int o = 0; o < kNumOscs; ++o) {
-        OscUi& u = osc[o]; const int x = o == 0 ? 16 : kRightX, w = 378, name = o == 0 ? 78 : 112; // B and C sit in the same place
-        u.on->setBounds(x, B1 + 8, o == 0 ? 76 : 16, 20);
-        u.prev->setBounds(x + name, B1 + 8, 22, 20); u.next->setBounds(x + name + 22, B1 + 8, 22, 20);
-        u.nameArea = {x + name + 50, B1 + 8, 206 - name, 20}; u.import->setBounds(x + 256, B1 + 8, 22, 20);
+        OscUi& u = osc[o]; const int x = 16 + o * 394, w = 360, col = 172;
+        u.on->setBounds(x, B1 + 8, 72, 20);
+        u.prev->setBounds(x + 74, B1 + 8, 22, 20); u.next->setBounds(x + 96, B1 + 8, 22, 20);
+        u.nameArea = {x + 124, B1 + 8, 126, 20}; u.import->setBounds(x + 252, B1 + 8, 22, 20);
         u.warpMode->setBounds(x + w - 78, B1 + 8, 78, 20);
-        u.view->setBounds(x, B1 + 34, w, o == 2 ? 50 : 76);
-        rows({u.k[0], u.k[1], u.k[2], u.k[3], u.k[4], u.k[5]}, x, B1 + 114, 181);
-        rows({u.k[6], u.k[7], u.k[8], u.k[9], u.k[10], u.k[11]}, x + 197, B1 + 114, 181);
-        if (o < 2) rules.push_back({(o + 1) * 410, B1, 1, B2 - B1});
+        u.view->setBounds(x, B1 + 34, w, o == 2 ? 92 : 118);
+        rows({u.k[0], u.k[1], u.k[2], u.k[3], u.k[4], u.k[5]}, x, B1 + 161, col);
+        rows({u.k[6], u.k[7], u.k[8], u.k[9], u.k[10], u.k[11]}, x + w - col, B1 + 161, col);
+        if (o > 0) rule({x - 17, B1, 1, B2 - B1});
     }
-    oscTabs->setBounds(kRightX + 18, B1 + 7, 94, 22);
-    cPlays->setBounds(kRightX + 66, B1 + 88, 115, 20); cAlone->setBounds(kRightX + 197, B1 + 88, 110, 20);
-    const int ex = 836, ew = 156, vx = 1008;
-    subOn->setBounds(ex, B1 + 8, 60, 20); subShape->setBounds(ex + 66, B1 + 8, 90, 20);
-    rows({mixK[0], mixK[1]}, ex, B1 + 34, ew);
-    noiseOn->setBounds(ex, B1 + 74, 80, 20);
-    rows({mixK[2], mixK[3]}, ex, B1 + 100, ew);
-    caption("Voice", {vx, B1 + 8, 60, 20}, true); voiceMode->setBounds(vx + 66, B1 + 8, 90, 20);
-    rows({mixK[4], mixK[5], mixK[6], mixK[7]}, vx, B1 + 34, ew);
-    caption("Macros", {vx, B1 + 104, 80, 20}, true);
-    rows({macro[0], macro[1], macro[2], macro[3]}, vx, B1 + 128, ew);
+    const int c3 = 16 + 2 * 394;
+    caption("Plays", {c3, B1 + 133, 60, 20}); cPlays->setBounds(c3 + 66, B1 + 133, 106, 20); cAlone->setBounds(c3 + 188, B1 + 133, 110, 20);
 
-    // ---- pattern ----
-    arpOn->setBounds(16, B2 + 8, 90, 20); arpLatch->setBounds(112, B2 + 8, 66, 20); keepPattern->setBounds(192, B2 + 8, 112, 20);
-    patternPrev->setBounds(12, B2 + 34, 22, 20); patternNext->setBounds(34, B2 + 34, 22, 20); patternNameArea = {64, B2 + 34, 240, 20};
-    caption("Mode", {16, B2 + 62, 56, 20}); arpMode->setBounds(76, B2 + 62, 96, 20);
-    caption("Rate", {186, B2 + 62, 40, 20}); arpRate->setBounds(226, B2 + 62, 74, 20);
-    caption("Style", {16, B2 + 88, 56, 20}); arpStyle->setBounds(76, B2 + 88, 96, 20);
-    generate->setBounds(186, B2 + 87, 114, 22);
-    rows({arpK[0], arpK[2], arpK[4]}, 16, B2 + 118, 134, 18);
-    rows({arpK[1], arpK[3]}, 166, B2 + 118, 134, 18);
-    grid->setBounds(324, B2 + 6, kW - 324 - 16, 170);
+    // ---- mix, voice and macros ----
+    const int mw = 263, m2 = 311, m3 = 606, m4 = 901;
+    for (int x : {295, 590, 885}) rule({x, B2, 1, B3 - B2});
+    subOn->setBounds(16, B2 + 8, 60, 20); subShape->setBounds(16 + mw - 90, B2 + 8, 90, 20);
+    rows({mixK[0], mixK[1]}, 16, B2 + 36, mw, 18);
+    noiseOn->setBounds(m2, B2 + 8, 80, 20); rows({mixK[2], mixK[3]}, m2, B2 + 36, mw, 18);
+    caption("Voice", {m3, B2 + 8, 60, 20}, true); voiceMode->setBounds(m3 + mw - 90, B2 + 8, 90, 20);
+    rows({mixK[4], mixK[5], mixK[6], mixK[7]}, m3, B2 + 36, mw, 18);
+    caption("Macros", {m4, B2 + 8, 80, 20}, true);
+    rows({macro[0], macro[1], macro[2], macro[3]}, m4, B2 + 36, mw, 18);
+
+    // ---- pattern page ----
+    building = kPattern;
+    rule({kPatX, B1, 1, kH - B1}); rule({kPatX, kPatY, kW - kPatX, 1});
+    rule({496, kPatY, 1, kH - kPatY}); rule({784, kPatY, 1, kH - kPatY});
+    patterns->setBounds(16, B1 + 10, kPatX - 24, kH - B1 - 20);
+    grid->setBounds(kPatX + 4, B1 + 10, kW - kPatX - 20, kPatY - B1 - 20);
+    caption("Play", {284, kPatY + 10, 80, 20}, true);
+    caption("Mode", {284, kPatY + 42, 56, 20}); arpMode->setBounds(344, kPatY + 42, 136, 20);
+    caption("Rate", {284, kPatY + 70, 56, 20}); arpRate->setBounds(344, kPatY + 70, 136, 20);
+    arpLatch->setBounds(284, kPatY + 98, 80, 20);
+    caption("Feel", {512, kPatY + 10, 80, 20}, true);
+    rows({arpK[0], arpK[1], arpK[3], arpK[2], arpK[4]}, 512, kPatY + 44, 256, 24);
+    caption("Write a new one", {800, kPatY + 10, 160, 20}, true);
+    caption("Style", {800, kPatY + 42, 56, 20}); arpStyle->setBounds(860, kPatY + 42, 136, 20); generate->setBounds(1012, kPatY + 41, 114, 22);
+    keepPattern->setBounds(800, kPatY + 98, 140, 20);
 
     // ---- shaping ----
+    building = kSound;
     fltOn->setBounds(16, B3 + 8, 80, 20); fltType->setBounds(16 + 298 - 78, B3 + 8, 78, 20);
-    fltView->setBounds(16, B3 + 32, 298, 50);
-    rows({fltK[0], fltK[1], fltK[2], fltK[3]}, 16, B3 + 86, 298);
-    rules.push_back({330, B3, 1, B4 - B3});
-    envTabs->setBounds(346, B3 + 6, 186, 22); envView->setBounds(346, B3 + 32, 248, 50);
-    for (int e = 0; e < kNumEnvs; ++e) rows({envK[e][0], envK[e][1], envK[e][2], envK[e][3]}, 346, B3 + 86, 248);
-    rules.push_back({610, B3, 1, B4 - B3});
-    lfoTabs->setBounds(626, B3 + 6, 248, 22); lfoView->setBounds(626, B3 + 32, 248, 50);
-    caption("Shape", {626, B3 + 86, 56, 20});
+    fltView->setBounds(16, B3 + 32, 298, 66);
+    rows({fltK[0], fltK[1], fltK[2], fltK[3]}, 16, B3 + 102, 298);
+    rule({330, B3, 1, B4 - B3});
+    envTabs->setBounds(346, B3 + 6, 186, 22); envView->setBounds(346, B3 + 32, 248, 66);
+    for (int e = 0; e < kNumEnvs; ++e) rows({envK[e][0], envK[e][1], envK[e][2], envK[e][3]}, 346, B3 + 102, 248);
+    rule({610, B3, 1, B4 - B3});
+    lfoTabs->setBounds(626, B3 + 6, 248, 22); lfoView->setBounds(626, B3 + 32, 248, 66);
+    caption("Shape", {626, B3 + 102, 56, 20});
     for (int l = 0; l < kNumLfos; ++l) {
-        lfo[l].shape->setBounds(686, B3 + 86, 84, 20); lfo[l].retrig->setBounds(784, B3 + 86, 90, 20);
-        lfo[l].rate->setBounds(626, B3 + 109, 248, RH);
-        lfo[l].sync->setBounds(626, B3 + 126, 56, 20); lfo[l].div->setBounds(686, B3 + 126, 84, 20);
+        lfo[l].shape->setBounds(686, B3 + 102, 84, 20); lfo[l].retrig->setBounds(784, B3 + 102, 90, 20);
+        lfo[l].rate->setBounds(626, B3 + 126, 248, RH);
+        lfo[l].sync->setBounds(626, B3 + 143, 56, 20); lfo[l].div->setBounds(686, B3 + 143, 84, 20);
     }
-    rules.push_back({890, B3, 1, B4 - B3});
+    rule({890, B3, 1, B4 - B3});
     distOn->setBounds(906, B3 + 8, 120, 20); rows({fxK[0], fxK[1]}, 906, B3 + 32, 258);
-    chOn->setBounds(906, B3 + 72, 120, 20); rows({fxK[2], fxK[3], fxK[4]}, 906, B3 + 96, 258);
+    chOn->setBounds(906, B3 + 78, 120, 20); rows({fxK[2], fxK[3], fxK[4]}, 906, B3 + 104, 258);
 
     // ---- routing ----
     caption("Matrix", {16, B4 + 6, 80, 20}, true);
@@ -231,13 +250,13 @@ void TenetEditor::layout() {
         const int cx = 16 + (s / 8) * 310, y = B4 + 30 + (s % 8) * 18;
         slot[s].src->setBounds(cx + 22, y, 86, 17); slot[s].dst->setBounds(cx + 114, y, 92, 17); slot[s].amt->setBounds(cx + 214, y, 84, 17);
     }
-    rules.push_back({640, B4, 1, kH - B4});
+    rule({640, B4, 1, kH - B4});
     dlOn->setBounds(656, B4 + 8, 70, 20); dlSync->setBounds(742, B4 + 8, 54, 20); dlPing->setBounds(806, B4 + 8, 88, 20);
     caption("Time", {656, B4 + 32, 60, 18}); dlDiv->setBounds(722, B4 + 31, 84, 18); dlTime->setBounds(656, B4 + 33, 238, RH);
     rows({fxK[5], fxK[6], fxK[7]}, 656, B4 + 52, 238);
-    rules.push_back({910, B4, 1, 104});
+    rule({910, B4, 1, 104});
     rvOn->setBounds(926, B4 + 8, 90, 20); rows({fxK[8], fxK[9], fxK[10]}, 926, B4 + 34, 238);
-    rules.push_back({640, B4 + 104, kW - 640, 1});
+    rule({640, B4 + 104, kW - 640, 1});
     caption("Output", {656, B4 + 112, 80, 20}, true); master->setBounds(926, B4 + 115, 238, RH);
     scope->setBounds(656, B4 + 136, 508, 36);
 }
@@ -245,6 +264,7 @@ void TenetEditor::layout() {
 void TenetEditor::applyTheme() {
     for (int o = 0; o < kNumOscs; ++o) osc[o].view->themeChanged();
     sendLookAndFeelChange();
+    patterns->themeChanged();
     repaint(); content.repaint();
 }
 
@@ -329,28 +349,27 @@ void TenetEditor::showTableMenu(int o) {
 void TenetEditor::paintContent(juce::Graphics& g) {
     const auto& pal = look.pal;
     g.fillAll(pal.bg);
-    g.setColour(pal.line); for (const auto& r : rules) g.fillRect(r);
-    // patch name, then category and voice count on one line
-    juce::String category = "User";
-    for (const auto& p : factoryPatches()) if (shownPatch == p.name) category = p.category;
+    g.setColour(pal.line); for (const auto& r : rules) if (r.page == kBoth || r.page == page) g.fillRect(r.area);
+    // the sound, with how many voices it is playing
     g.setFont(look.font(13.5f, 2)); g.setColour(pal.text);
-    const int nameW = juce::jmin(200, (int) std::ceil(juce::GlyphArrangement::getStringWidth(look.font(13.5f, 2), shownPatch)) + 4);
+    const int nameW = juce::jmin(180, (int) std::ceil(juce::GlyphArrangement::getStringWidth(look.font(13.5f, 2), shownPatch)) + 4);
     g.drawText(shownPatch, patchNameArea.withWidth(nameW), juce::Justification::centredLeft, true);
     g.setFont(look.font(11.5f, 0)); g.setColour(pal.muted);
-    g.drawText(category + ", " + juce::String(juce::jmax(0, shownVoices)) + (shownVoices == 1 ? " voice" : " voices"), patchNameArea.withTrimmedLeft(nameW + 12), juce::Justification::centredLeft, false);
-    for (int o = 0; o < kNumOscs; ++o) {
-        if (!oscShown(o)) continue;
+    g.drawText(juce::String(juce::jmax(0, shownVoices)) + (shownVoices == 1 ? " voice" : " voices"), patchNameArea.withTrimmedLeft(nameW + 12), juce::Justification::centredLeft, false);
+    if (page == kSound) for (int o = 0; o < kNumOscs; ++o) {
         g.setFont(look.font(11.5f, 1)); g.setColour(pal.text);
         g.drawText(osc[o].shownName, osc[o].nameArea, juce::Justification::centredLeft, true);
     }
-    g.setFont(look.font(12.5f, 1)); g.setColour(proc.raw(pArpOn)->load() > 0.5f ? pal.text : pal.muted);
+    g.setFont(look.font(13.5f, 2)); g.setColour(proc.raw(pArpOn)->load() > 0.5f ? pal.text : pal.muted);
     g.drawText(shownPattern, patternNameArea, juce::Justification::centredLeft, true);
-    if (rightOsc == 2) { g.setFont(look.font(11.5f, 0)); g.setColour(pal.muted); g.drawText("Plays", kRightX, kB1 + 88, 60, 20, juce::Justification::centredLeft, false); }
     for (const auto& c : captions) {
+        if (c.page != kBoth && c.page != page) continue;
         g.setFont(look.font(c.heading ? 12.5f : 11.5f, c.heading ? 2 : 0)); g.setColour(c.heading ? pal.text : pal.muted);
         g.drawText(c.text, c.area, juce::Justification::centredLeft, false);
     }
-    g.setFont(look.font(11.0f, 0)); g.setColour(pal.muted);
+    g.setFont(look.font(11.5f, 0)); g.setColour(pal.muted);
+    if (page == kPattern) { g.drawText(proc.keepPattern.load() ? "Choosing a sound leaves this pattern alone." : "Choosing a sound brings its own pattern.", 800, kPatY + 122, 364, 18, juce::Justification::centredLeft, false); return; }
+    g.setFont(look.font(11.0f, 0));
     for (int s = 0; s < kNumSlots; ++s) g.drawText(juce::String(s + 1), 16 + (s / 8) * 310, kB4 + 30 + (s % 8) * 18, 18, 17, juce::Justification::centredLeft, false);
 }
 
@@ -360,19 +379,19 @@ void TenetEditor::timerCallback() {
         const juce::String n = proc.tableName(o);
         if (n != osc[o].shownName) { osc[o].shownName = n; content.repaint(osc[o].nameArea); }
     }
-    oscTabs->setMarks({proc.raw(oscParam(1, oOn))->load() > 0.5f ? look.pal.b : juce::Colour(), proc.raw(oscParam(2, oOn))->load() > 0.5f ? look.pal.c : juce::Colour()});
     { // sharing notes out needs a pattern to share, and there is nothing to drop out of when C plays them all or only the rests
         const bool pattern = proc.raw(pArpOn)->load() > 0.5f; const int plays = (int) proc.raw(pCPlays)->load();
         const bool alone = pattern && plays != cpEvery && plays != cpRests;
         if (cPlays->isEnabled() != pattern) { cPlays->setEnabled(pattern); cPlays->setAlpha(pattern ? 1.0f : 0.4f); }
         if (cAlone->isEnabled() != alone) { cAlone->setEnabled(alone); cAlone->setAlpha(alone ? 1.0f : 0.4f); }
     }
-    grid->tick(); fltView->tick(); envView->tick(); lfoView->tick(); scope->tick();
+    if (page == kPattern) { grid->tick(); patterns->tick(); }
+    fltView->tick(); envView->tick(); lfoView->tick(); scope->tick();
     const juce::String name = proc.patchName(); const int voices = proc.engine.dispVoices.load();
     if (name != shownPatch || voices != shownVoices) { shownPatch = name; shownVoices = voices; content.repaint(patchNameArea); }
-    const juce::String pat = proc.patternName() + (proc.raw(pArpOn)->load() > 0.5f ? "" : ", off");
-    if (pat != shownPattern) { shownPattern = pat; content.repaint(patternNameArea); }
-    if (keepPattern->getToggleState() != proc.keepPattern.load()) keepPattern->setToggleState(proc.keepPattern.load(), juce::dontSendNotification);
+    const juce::String pat = proc.patternName() ;
+    if (const bool on = proc.raw(pArpOn)->load() > 0.5f; pat != shownPattern || on != shownArpOn) { shownPattern = pat; shownArpOn = on; content.repaint(patternNameArea); }
+    if (keepPattern->getToggleState() != proc.keepPattern.load()) keepPattern->setToggleState(proc.keepPattern.load(), juce::dontSendNotification), content.repaint();
     // rows show the matrix ranges, so redraw them when a routing changes
     uint32_t h = 2166136261u;
     for (int s = 0; s < kNumSlots; ++s) for (int k = 0; k < 3; ++k) { float v = proc.raw(slotParam(s, k))->load(); uint32_t u; std::memcpy(&u, &v, 4); h = (h ^ u) * 16777619u; }
@@ -381,6 +400,7 @@ void TenetEditor::timerCallback() {
     const bool dsync = proc.raw(pDlSync)->load() > 0.5f;
     if (dlTime->isVisible() == dsync) { dlTime->setVisible(!dsync); dlDiv->setVisible(dsync); content.repaint(656, kB4 + 30, 240, 20); }
     captions.erase(std::remove_if(captions.begin(), captions.end(), [](const Caption& c) { return c.text == "Time"; }), captions.end());
+    building = kSound;
     if (dsync) caption("Time", {656, kB4 + 31, 60, 18});
     // the pitched lanes only matter in Pattern mode; octaves only in the classic modes
     const int mode = (int) proc.raw(pArpMode)->load();
@@ -401,7 +421,7 @@ void TenetEditor::showPatchMenu() {
     const juce::StringArray user = proc.userPatchNames();
     if (!user.isEmpty()) { juce::PopupMenu sub; for (int i = 0; i < user.size(); ++i) sub.addItem(1000 + i, user[i], true, proc.patchName() == user[i]); menu.addSubMenu("User", sub); }
     menu.addSeparator();
-    menu.addItem(5000, "Save patch as");
+    menu.addItem(5000, "Save sound as");
     menu.addItem(5001, "Show the patch folder");
     menu.setLookAndFeel(&look);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(content.localAreaToGlobal(patchNameArea)), [this, user](int r) {
@@ -413,10 +433,10 @@ void TenetEditor::showPatchMenu() {
 }
 
 void TenetEditor::savePatchDialog() {
-    auto* w = new juce::AlertWindow("Save patch", "Name this patch. It is saved to your Tenet patch folder.", juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new juce::AlertWindow("Save sound", "Name this sound. It is saved to your Tenet patch folder.", juce::MessageBoxIconType::NoIcon, this);
     w->setLookAndFeel(&look);
-    w->addTextEditor("name", proc.patchName(), "Patch name");
-    w->addButton("Save patch", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addTextEditor("name", proc.patchName(), "Sound name");
+    w->addButton("Save sound", 1, juce::KeyPress(juce::KeyPress::returnKey));
     w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     juce::Component::SafePointer<TenetEditor> safe(this);
     w->enterModalState(true, juce::ModalCallbackFunction::create([safe, w](int result) {

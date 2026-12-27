@@ -258,6 +258,8 @@ public:
     std::function<void(int)> onChange;
     Tabs(juce::StringArray names, const juce::String& title) : items(std::move(names)) { setTitle(title); setWantsKeyboardFocus(true); }
     int current() const { return index; }
+    int labelWidth = 0; // when set, only this much of each tab is the word; the rest is left to other controls
+    bool hitTest(int x, int) override { return labelWidth == 0 || x % juce::jmax(1, getWidth() / items.size()) < labelWidth; }
     void setCurrent(int i, bool notify) { i = juce::jlimit(0, items.size() - 1, i); if (i == index) return; index = i; repaint(); if (notify && onChange) onChange(index); }
     void paint(juce::Graphics& g) override {
         const auto& lk = Look::of(*this); const auto& pal = lk.pal;
