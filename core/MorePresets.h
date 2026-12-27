@@ -30,7 +30,8 @@ inline int shortSource(const std::string& s) {
 }
 inline int shortDest(const std::string& s) {
     static const char* n[] = {"", "Apitch", "Apos", "Awarp", "Alev", "Apan", "Adet", "Abl", "Bpitch", "Bpos", "Bwarp", "Blev", "Bpan", "Bdet", "Bbl",
-                              "sub", "noise", "cut", "res", "drv", "amp", "pan", "r1", "r2", "r3", "r4", "dist", "ch", "dl", "fb", "rv"};
+                              "sub", "noise", "cut", "res", "drv", "amp", "pan", "r1", "r2", "r3", "r4", "dist", "ch", "dl", "fb", "rv",
+                              "Cpitch", "Cpos", "Cwarp", "Clev", "Cpan", "Cdet", "Cbl"};
     for (int i = 1; i < kNumModDests; ++i) if (s == n[i]) return i;
     return -1;
 }
@@ -250,6 +251,21 @@ inline const std::vector<ShortPatch>& shortPatches() {
         {"Basement Chords", "Pattern", "aTable=12 aPos=.5 bOn=1 bTable=47 bPos=.4 bLevel=.5 fltCutoff=900 env2D=.18 env1D=.35 dlMix=.28 @Garage Chords"},
         {"Clave Organ", "Pattern", "aTable=6 aPos=.5 bOn=1 bTable=12 bPos=.6 bOct=1 bLevel=.35 fltCutoff=3500 env2>cut:-.4 env1D=.4 env1S=.4 env1R=.08 @Clave Chords"},
         {"Slot Machine", "Pattern", "aTable=42 aPos=.5 bOn=1 bTable=36 bPos=.5 bOct=1 bLevel=.35 fltCutoff=2500 env1D=.25 dlMix=.34 @Loose Change"},
+        // ---- oscillator C: two parts from one pattern ----
+        // cPlays: 1 accents 2 not accents 3 off-beats 4 every 3rd 5 3-3-2 6 in the rests. Warp: 3 FM first 4 FM second 5 ring first 6 ring second
+        {"Hand to Hand", "Pattern", "aUni=5 aDetune=.35 fltCutoff=480 cOn=1 cTable=4 cPos=.3 cOct=1 cLevel=.75 cPlays=4 cAlone=1 rvSize=.7 @Roller"},
+        {"Two Trains", "Pattern", "aTable=43 aPos=.5 aUni=4 aDetune=.28 fltCutoff=520 cOn=1 cTable=36 cPos=.4 cOct=1 cSemi=7 cLevel=.6 cPlays=5 dlMix=.28 @Roller"},
+        {"Answering Back", "Pattern", "aTable=46 aPos=.6 aUni=3 aDetune=.2 fltCutoff=700 cOn=1 cTable=22 cPos=.5 cUni=3 cLevel=.7 cPlays=6 rvMix=.35 @Question"},
+        {"Spark Plug", "Pattern", "aPos=.667 aUni=3 aDetune=.2 aWarpMode=4 aWarp=.42 fltCutoff=900 cOn=1 cPos=0 cOct=1 cSemi=7 cLevel=0 cPlays=1 @Roller"},
+        {"Over the Bar", "Pattern", "aTable=44 aPos=.6 aUni=6 aDetune=.38 fltCutoff=560 cOn=1 cTable=24 cPos=.4 cOct=2 cLevel=.5 cPlays=4 dlMix=.32 rvMix=.36 @Sunrise"},
+        {"Kick Drum Friend", "Pattern", "aTable=46 aPos=.5 aOct=-1 voiceMode=1 fltCutoff=300 fltRes=.2 env1D=.3 env1R=.05 cOn=1 cTable=43 cPos=.6 cUni=5 cDetune=.35 cLevel=.6 cPlays=3 chOn=0 dlOn=0 rvMix=.12 @Rolling Low"},
+        {"Gap Filler", "Pattern", "aTable=49 aPos=.4 aOct=-1 voiceMode=1 fltCutoff=340 fltRes=.3 env1D=.28 env1R=.05 cOn=1 cTable=26 cPos=.5 cOct=1 cLevel=.5 cPlays=6 chOn=0 dlMix=.18 rvMix=.14 @Garage Skip"},
+        // ---- oscillator C: a third voice in the modulation ----
+        {"Triple Stack", "Lead", "aUni=7 aDetune=.42 bOn=1 bTable=44 bPos=.6 bUni=7 bDetune=.5 bLevel=.5 cOn=1 cPos=.667 cOct=1 cUni=5 cDetune=.3 cLevel=.35"},
+        {"Struck Rail", "Keys", "aPos=0 aWarpMode=4 aWarp=.3 bOn=1 bTable=9 bPos=.4 bLevel=.45 cOn=1 cPos=0 cOct=1 cSemi=7 cLevel=0 env2>Awarp:.3 vel>Awarp:.15 rvMix=.34"},
+        {"Rust Choir", "Pad", "aTable=22 aPos=.5 aWarpMode=6 aWarp=.35 bOn=1 bTable=17 bPos=.5 bUni=4 bLevel=.5 cOn=1 cPos=0 cFine=9 cLevel=0 lfo2Rate=.09 lfo2>Awarp:.25"},
+        {"Bull Snort", "Bass", "aWarpMode=4 aWarp=.45 aPos=.4 bOn=1 bPos=0 bOct=-1 bLevel=.7 cOn=1 cPos=0 cLevel=0 cOct=-1 env2>Awarp:.3 lfo1Sync=1 lfo1Div=10 lfo1>Awarp:.2 distOn=1 distDrive=.35 fltCutoff=420"},
+        {"Chain Letter", "FX", "aPos=0 aWarpMode=3 aWarp=.5 bOn=1 bPos=0 bSemi=5 bLevel=0 bWarpMode=4 bWarp=.5 cOn=1 cPos=.2 cOct=-2 cLevel=0 env1A=.4 env1R=3 lfo1Rate=.07 lfo1>Bwarp:.4 lfo2Rate=.11 lfo2>Cpitch:.1 rvSize=.9"},
     };
     return p;
 }
@@ -287,7 +303,7 @@ inline PatchType expandShortPatch(const ShortPatch& sp) {
     if (!pattern.empty()) {
         const int i = findPattern(pattern);
         if (i < 0) bad = true;
-        else { std::vector<float> v((size_t) kNumParams, 0.0f); applyNamedPattern(namedPatterns()[(size_t) i], v.data()); for (int id = pArpOn; id < kNumParams; ++id) if (id != pArpLatch && id != pArpStyle) put(id, v[(size_t) id]); }
+        else { std::vector<float> v((size_t) kNumParams, 0.0f); applyNamedPattern(namedPatterns()[(size_t) i], v.data()); for (int id = pArpOn; id < pPatternEnd; ++id) if (id != pArpLatch && id != pArpStyle) put(id, v[(size_t) id]); }
     }
     if (bad) out.values.push_back({"unreadable", 0.0f});
     return out;

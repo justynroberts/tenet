@@ -15,7 +15,7 @@ static const Wavetable* table(int i) { if (!gTables[i]) gTables[i] = makeFactory
 struct Rig {
     Engine e;
     Rig() {
-        e.prepare(SR); e.setWavetable(0, table(0)); e.setWavetable(1, table(0));
+        e.prepare(SR); e.setWavetable(0, table(0)); e.setWavetable(1, table(0)); e.setWavetable(2, table(0)); e.params[oscParam(2, oPhaseRand)] = 0;
         e.params[oscParam(0, oPhaseRand)] = 0; e.params[oscParam(1, oPhaseRand)] = 0;
         e.params[pFltOn] = 0; e.params[pMaster] = 0;
     }
@@ -183,7 +183,7 @@ static void testMatrix() {
         for (int dst = 1; dst < kNumModDests; ++dst)
             for (float amt : {1.0f, -1.0f}) {
                 Rig g;
-                for (int o = 0; o < 2; ++o) { g.e.params[oscParam(o, oOn)] = 1; g.e.params[oscParam(o, oTable)] = 0; g.e.params[oscParam(o, oUni)] = 3; g.e.params[oscParam(o, oWarpMode)] = (float) (1 + o * 2); g.e.params[oscParam(o, oWarp)] = 0.5f; }
+                for (int o = 0; o < kNumOscs; ++o) { static const int warps[] = {wBend, wFm1, wRing2}; g.e.params[oscParam(o, oOn)] = 1; g.e.params[oscParam(o, oTable)] = 0; g.e.params[oscParam(o, oUni)] = 3; g.e.params[oscParam(o, oWarpMode)] = (float) warps[o]; g.e.params[oscParam(o, oWarp)] = 0.5f; }
                 g.e.params[pSubOn] = 1; g.e.params[pNoiseOn] = 1; g.e.params[pFltOn] = 1; g.e.params[pFltCutoff] = 2000; g.e.params[pFltRes] = 0.5f;
                 g.e.params[pDistOn] = g.e.params[pChOn] = g.e.params[pDlOn] = g.e.params[pRvOn] = 1;
                 for (int l = 0; l < kNumLfos; ++l) g.e.params[lfoParam(l, lRate)] = 9.0f + (float) l;
@@ -345,8 +345,74 @@ static void testPattern() {
     }
 }
 
+// How much of the last stretch sits at one frequency.
+static double toneAt(const Rig& g, size_t from, size_t n, double hz) { return partial(g.l.data() + from, n, hz); }
+
+static void testOscC() {
+    std::printf("oscillator C: modulation and its share of the pattern\n");
+    // C is an octave up on a sine, so 130.8 Hz is everything else and 261.6 Hz is C
+    auto rig = [](int plays, bool alone) {
+        auto g = std::make_unique<Rig>(); auto& p = g->e.params; g->e.setTempo(120);
+        for (int o : {0, 2}) { p[oscParam(o, oOn)] = 1; p[oscParam(o, oPos)] = 0; }
+        p[oscParam(2, oOct)] = 1; p[pArpOn] = 1; p[pArpMode] = amPattern; p[pArpRate] = 3; p[pArpGate] = 0.9f; p[pCPlays] = (float) plays; p[pCAlone] = alone;
+        p[envParam(0, eR)] = 0.001f; p[envParam(0, eS)] = 1;
+        for (int t = 0; t < kArpSteps; ++t) { p[stepParam(t, tNote)] = 1; p[stepParam(t, tAccent)] = t == 1 || t == 7; p[stepParam(t, tTie)] = 0; }
+        return g;
+    };
+    auto shares = [](Rig& g, std::string& c, std::string& rest) { // one letter per step: x heard, . silent
+        g.e.noteOn(48, 0.8f); g.render(2.0);
+        for (int s = 0; s < 16; ++s) { const size_t at = (size_t) (s * 6000 + 1200), n = 3670; c += toneAt(g, at, n, 261.6256) > 0.02 ? 'x' : '.'; rest += toneAt(g, at, n, 130.8128) > 0.02 ? 'x' : '.'; }
+    };
+    struct Want { int plays; bool alone; const char *c, *rest; } wants[] = {
+        {cpEvery, false, "xxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxx"}, {cpEvery, true, "xxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxx"},
+        {cpAccents, false, ".x.....x........", "xxxxxxxxxxxxxxxx"}, {cpAccents, true, ".x.....x........", "x.xxxxx.xxxxxxxx"},
+        {cpNotAccents, false, "x.xxxxx.xxxxxxxx", "xxxxxxxxxxxxxxxx"}, {cpOffbeats, true, "..x...x...x...x.", "xx.xxx.xxx.xxx.x"},
+        {cpThirds, true, "x..x..x..x..x..x", ".xx.xx.xx.xx.xx."}, {cpTresillo, false, "x..x..x.x..x..x.", "xxxxxxxxxxxxxxxx"}};
+    for (const auto& w : wants) {
+        auto g = rig(w.plays, w.alone); std::string c, rest; shares(*g, c, rest);
+        CHECK(c == w.c && rest == w.rest, "%s%s: C %s rest %s, want %s and %s", cPlaysNames()[(size_t) w.plays].c_str(), w.alone ? " alone" : "", c.c_str(), rest.c_str(), w.c, w.rest);
+    }
+    { // C fills the rests, and the walking modes carry on as if it had not
+        auto g = rig(cpRests, false); for (int t : {2, 3, 9}) g->e.params[stepParam(t, tNote)] = 0;
+        std::string c, rest; shares(*g, c, rest);
+        CHECK(c == "..xx.....x......" && rest == "xx..xxxxx.xxxxxx", "in the rests: C %s rest %s", c.c_str(), rest.c_str());
+        auto run = [&](int plays) { auto h = rig(plays, false); h->e.params[pArpMode] = amUp; for (int t : {2, 5}) h->e.params[stepParam(t, tNote)] = 0; for (int n : {48, 52, 55}) h->e.noteOn(n, 0.8f); h->render(1.99);
+            std::vector<int> v; for (uint32_t i = 0; i < h->e.arpLogCount.load(); ++i) if (const int s = h->e.arpLog[i].step; s != 2 && s != 5) v.push_back(h->e.arpLog[i].note); return v; };
+        CHECK(run(cpRests) == run(cpEvery), "filling the rests moved the walk along");
+    }
+    { // every rate has an off-beat, every third runs over the bar line, and nothing is left sounding
+        for (int rate = 0; rate < 6; ++rate) { auto g = rig(cpOffbeats, true); g->e.params[pArpRate] = (float) rate; g->e.noteOn(48, 0.8f); g->render(2.0); CHECK(toneAt(*g, 0, 96000, 261.6256) > 0.005 && toneAt(*g, 0, 96000, 130.8128) > 0.005, "rate %d has no off-beat", rate); g->e.noteOff(48); g->render(1.0); CHECK(g->e.activeVoices() == 0, "stuck note at rate %d", rate); }
+        auto g = rig(cpThirds, true); std::string c, rest; shares(*g, c, rest); g->l.clear(); g->r.clear(); g->render(2.0);
+        std::string next; for (int s = 0; s < 6; ++s) next += toneAt(*g, (size_t) (s * 6000 + 1200), 3670, 261.6256) > 0.02 ? 'x' : '.';
+        CHECK(next == "..x..x", "the second bar starts %s", next.c_str());
+    }
+    { // played by hand, C joins every note whatever Plays says
+        auto g = rig(cpRests, true); g->e.params[pArpOn] = 0; g->e.noteOn(48, 0.8f); g->render(0.5);
+        CHECK(toneAt(*g, 12000, 9000, 261.6256) > 0.02 && toneAt(*g, 12000, 9000, 130.8128) > 0.02, "without a pattern C or the rest went missing");
+    }
+    { // each modulator reaches its target with the modulator silent in the mix, and an oscillator that is off modulates nothing
+        for (int o = 0; o < kNumOscs; ++o) for (int mode = wFm1; mode <= wRing2; ++mode) {
+            const int from = modulatorOf(o, mode); CHECK(from >= 0 && from != o, "osc %d mode %d is modulated by %d", o, mode, from);
+            auto run = [&](bool on, bool warp) { Rig g; g.e.params[oscParam(0, oOn)] = 0; for (int q : {o, from}) { g.e.params[oscParam(q, oOn)] = 1; g.e.params[oscParam(q, oPos)] = 0; }
+                g.e.params[oscParam(from, oOn)] = on; g.e.params[oscParam(from, oLevel)] = 0; g.e.params[oscParam(from, oSemi)] = 7; g.e.params[oscParam(o, oWarpMode)] = (float) mode; g.e.params[oscParam(o, oWarp)] = warp ? 0.5f : 0.0f; g.e.noteOn(48, 1); g.render(1.0); return g.l; };
+            const auto plain = run(true, false), moved = run(true, true), off = run(false, true);
+            double d = 0, e = 0, f = 0; for (size_t i = 24000; i < plain.size(); ++i) { d += (moved[i] - plain[i]) * (moved[i] - plain[i]); e += plain[i] * plain[i]; f += off[i] * off[i]; }
+            CHECK(d > 0.05 * e, "%s on osc %c changes nothing", warpModeNames(o)[(size_t) mode].c_str(), "ABC"[o]);
+            CHECK(e > 1 && (mode < wRing1 ? std::abs(f / e - 1) < 0.01 : f < e), "%s on osc %c with the modulator off", warpModeNames(o)[(size_t) mode].c_str(), "ABC"[o]);
+        }
+    }
+    { // one voice passing between the two halves must not click: compare the steepest step with steady notes
+        auto g = rig(cpThirds, true); g->e.params[pVoiceMode] = 2; g->e.params[pArpGate] = 1; g->e.noteOn(48, 0.8f); g->render(2.0);
+        float jump = 0; for (size_t i = 4801; i < g->l.size(); ++i) jump = std::max(jump, std::abs(g->l[i] - g->l[i - 1]));
+        auto s = rig(cpEvery, false); s->e.params[pVoiceMode] = 2; s->e.params[pArpGate] = 1; s->e.noteOn(48, 0.8f); s->render(2.0);
+        float steady = 0; for (size_t i = 4801; i < s->l.size(); ++i) steady = std::max(steady, std::abs(s->l[i] - s->l[i - 1]));
+        std::printf("  steepest step when C takes over %.4f, on steady notes %.4f\n", jump, steady);
+        CHECK(jump < steady * 1.3f, "handing a held voice to C clicks");
+    }
+}
+
 int main() {
-    testPattern(); testTables(); testTuning(); testAliasing(); testMipBoundaries(); testFilter(); testEnvelope(); testVoices(); testImport(); testDeterminism(); testMatrix();
+    testOscC(); testPattern(); testTables(); testTuning(); testAliasing(); testMipBoundaries(); testFilter(); testEnvelope(); testVoices(); testImport(); testDeterminism(); testMatrix();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

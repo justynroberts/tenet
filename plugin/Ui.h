@@ -8,18 +8,19 @@ namespace ui {
 
 // Two designed themes. Colours were chosen in OKLCH and converted; neither is an inversion of the other.
 struct Palette {
-    juce::Colour bg, surface, raised, line, text, muted, a, b, mod;
-    static Palette night() { // peat ground, bone text; ember for oscillator A, lagoon for B, sap for modulation and the pattern
+    juce::Colour bg, surface, raised, line, text, muted, a, b, mod, c;
+    static Palette night() { // peat ground, bone text; ember for oscillator A, lagoon for B, heather for C, sap for modulation and the pattern
         return {juce::Colour(0xff241C15), juce::Colour(0xff2E251D), juce::Colour(0xff3A3028), juce::Colour(0xff51473E), juce::Colour(0xffEDE8D9),
-                juce::Colour(0xffAFA69A), juce::Colour(0xffFC984C), juce::Colour(0xff67D2CC), juce::Colour(0xffBBE26E)};
+                juce::Colour(0xffAFA69A), juce::Colour(0xffFC984C), juce::Colour(0xff67D2CC), juce::Colour(0xffBBE26E), juce::Colour(0xffE3A0CE)};
     }
-    static Palette day() { // frost ground, spruce ink; the same three roles taken darker
+    static Palette day() { // frost ground, spruce ink; the same roles taken darker
         return {juce::Colour(0xffEDF2ED), juce::Colour(0xffE2E8E3), juce::Colour(0xffD5DDD7), juce::Colour(0xffB5BDB6), juce::Colour(0xff192820),
-                juce::Colour(0xff525E57), juce::Colour(0xffC4530F), juce::Colour(0xff007277), juce::Colour(0xff4C701A)};
+                juce::Colour(0xff525E57), juce::Colour(0xffC4530F), juce::Colour(0xff007277), juce::Colour(0xff4C701A), juce::Colour(0xff96407C)};
     }
 };
 
-enum class Role { Text, A, B, Mod };
+enum class Role { Text, A, B, C, Mod };
+inline Role oscRole(int osc) { return osc == 0 ? Role::A : osc == 1 ? Role::B : Role::C; }
 
 class Look : public juce::LookAndFeel_V4 {
 public:
@@ -35,7 +36,7 @@ public:
     juce::Font font(float height, int weight = 0) const {
         return juce::Font(juce::FontOptions(weight == 2 ? bold : weight == 1 ? medium : regular).withHeight(height));
     }
-    juce::Colour role(Role r) const { return r == Role::A ? pal.a : r == Role::B ? pal.b : r == Role::Mod ? pal.mod : pal.text; }
+    juce::Colour role(Role r) const { return r == Role::A ? pal.a : r == Role::B ? pal.b : r == Role::C ? pal.c : r == Role::Mod ? pal.mod : pal.text; }
     void setNight(bool night) { pal = night ? Palette::night() : Palette::day(); apply(); }
 
     static Look& of(const juce::Component& c) { return dynamic_cast<Look&>(c.getLookAndFeel()); }
@@ -266,9 +267,12 @@ public:
             g.setFont(lk.font(12.5f, i == index ? 2 : 0)); g.setColour(i == index ? pal.text : pal.muted);
             g.drawText(items[i], r, juce::Justification::centredLeft, false);
             if (i == index) { g.setColour(pal.text); g.fillRect(r.getX(), r.getBottom() - 2.0f, w - 12.0f, 2.0f); }
+            else if (marks.size() > i && !marks[i].isTransparent()) { g.setColour(marks[i]); g.fillRect(r.getX(), r.getBottom() - 2.0f, w - 12.0f, 2.0f); }
         }
         focusRing(g, *this, getLocalBounds().toFloat().reduced(0.5f));
     }
+    // Underlines a tab you are not looking at, to show that what is behind it is switched on.
+    void setMarks(juce::Array<juce::Colour> m) { if (m != marks) { marks = std::move(m); repaint(); } }
     void mouseDown(const juce::MouseEvent& e) override { setCurrent((int) ((float) e.x / ((float) getWidth() / (float) items.size())), true); }
     bool keyPressed(const juce::KeyPress& k) override {
         if (k == juce::KeyPress::leftKey) { setCurrent(index - 1, true); return true; }
@@ -278,7 +282,7 @@ public:
     void focusGained(FocusChangeType) override { repaint(); }
     void focusLost(FocusChangeType) override { repaint(); }
 private:
-    juce::StringArray items; int index = 0;
+    juce::StringArray items; int index = 0; juce::Array<juce::Colour> marks;
 };
 
 } // namespace ui

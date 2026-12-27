@@ -8,7 +8,7 @@ namespace ui {
 // A marker shows the frame being played and the single cycle at that point is drawn at the right.
 class RibbonView : public juce::Component {
 public:
-    RibbonView(TenetProcessor& p, int oscIndex) : proc(p), osc(oscIndex) { setTitle(oscIndex == 0 ? "Osc A wavetable" : "Osc B wavetable"); setMouseCursor(juce::MouseCursor::LeftRightResizeCursor); }
+    RibbonView(TenetProcessor& p, int oscIndex) : proc(p), osc(oscIndex) { setTitle(juce::String("Osc ") + "ABC"[oscIndex] + " wavetable"); setMouseCursor(juce::MouseCursor::LeftRightResizeCursor); }
 
     void tick() {
         const bool swapped = syncTable();
@@ -27,7 +27,7 @@ public:
         const auto& lk = Look::of(*this); const auto& pal = lk.pal;
         syncTable(); // a patch change since the last tick may have freed the table we were showing
         if (table == nullptr) return;
-        const juce::Colour dye = lk.role(osc == 0 ? Role::A : Role::B);
+        const juce::Colour dye = lk.role(oscRole(osc));
         const auto map = mapArea(), wave = waveArea();
         if (cache.isNull()) renderMap(pal, dye);
         g.setOpacity(shownOn ? 1.0f : 0.35f);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Tenet VERSION 0.4.0 LANGUAGES C CXX)
+project(Tenet VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,7 +20,8 @@ endif()
 
 if(APPLE)
     set(TENET_FORMATS VST3 AU Standalone)
-    set(TENET_COPY TRUE)
+    option(TENET_INSTALL "Copy the plugins to ~/Library after a build" ON)
+    set(TENET_COPY ${TENET_INSTALL})
 else()
     set(TENET_FORMATS VST3 Standalone)
     set(TENET_COPY FALSE)
