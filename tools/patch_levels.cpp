@@ -15,7 +15,7 @@ static Result render(int index, float masterDb, std::vector<float>* outL = nullp
     Engine e; e.prepare(48000);
     applyPatch(index, e.params);
     e.params[pMaster] = masterDb;
-    for (int o = 0; o < 2; ++o) { const int t = (int) e.params[oscParam(o, oTable)]; e.setWavetable(o, tabs[(size_t) t].get()); }
+    for (int o = 0; o < kNumOscs; ++o) { const int t = (int) e.params[oscParam(o, oTable)]; e.setWavetable(o, tabs[(size_t) t].get()); }
     e.setTempo(138);
     const bool mono = (int) e.params[pVoiceMode] != 0;
     const std::string cat = factoryPatches()[(size_t) index].category;

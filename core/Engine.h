@@ -23,6 +23,7 @@ struct OscState {
     float pos = 0, warp = 0;
     float hist[64] = {};
     uint32_t histW = 0;
+    bool idle = true; // oscillator C while it is switched off
 };
 
 struct Voice {
@@ -40,6 +41,9 @@ struct Voice {
     Svf svf[2][2];
     float g = 0, k = 2, drive = 0, ampL = 0, ampR = 0, subLevel = 0, noiseLevel = 0;
     float src[kNumModSources] = {};
+    // Which halves of the sound this note plays: C, and everything else. The pattern decides at note start.
+    bool playC = true, playRest = true;
+    float mixC = 1, mixRest = 1;
 };
 
 class Engine {
@@ -69,7 +73,7 @@ public:
         for (auto& v : voices) v = Voice();
         for (size_t i = 0; i < voices.size(); ++i) { voices[i].noise.s = 0x1234567u + (uint32_t) i * 7919u; voices[i].seed = 0xABCDu + (uint32_t) i * 104729u; }
         stackSize = 0; smoothInit = false; masterGain = 0; lastMode = -1;
-        heldCount = keysDown = arpNoteCount = 0; arpPos = 0; arpLastStep = kNoStep; arpGateOff = 1e300; arpWasOn = false; arpSeq = 0;
+        heldCount = keysDown = arpNoteCount = 0; arpPos = 0; arpLastStep = kNoStep; arpGateOff = 1e300; arpWasOn = false; arpSeq = 0; arpLastRung = 1; nextC = nextRest = true;
         for (auto& p : gLfoPhase) p = 0;
     }
     static int latencySamples() { return Decimator::kLatencyOut; }
@@ -129,7 +133,7 @@ private:
         stack[stackSize++] = note;
         Voice& v = voices[0];
         const bool overlapping = v.active && v.gate;
-        if (mode == 2 && overlapping) { v.note = note; v.pitchTarget = (float) note; v.velocity = vel; return; }
+        if (mode == 2 && overlapping) { v.note = note; v.pitchTarget = (float) note; v.velocity = vel; v.playC = nextC; v.playRest = nextRest; return; }
         start(v, note, vel, v.active && (mode == 1 || overlapping));
     }
 
@@ -168,11 +172,11 @@ private:
     static constexpr int kStack = 16;
     float sr = 48000, srOS = 96000, tempo = 120, bend = 0, wheel = 0, pressure = 0;
     bool pedal = false;
-    const Wavetable* tables[kNumOscs] = {nullptr, nullptr};
+    const Wavetable* tables[kNumOscs] = {};
     std::array<Voice, kMaxVoices> voices;
     int stack[kStack] = {}, stackSize = 0, lastMode = -1;
     uint64_t ageCounter = 0;
-    Rng rng;
+    Rng rng, rngC; // C draws its own numbers, so it cannot shift the ones older patches get
     double gLfoPhase[kNumLfos] = {};
     Decimator decim;
     Chorus chorus; StereoDelay delay; Reverb reverb;
@@ -193,6 +197,8 @@ private:
     double arpPos = 0, arpGateOff = 1e300;
     long long arpLastStep = kNoStep;
     bool hostPlaying = false, arpWasOn = false;
+    int arpLastRung = 1;
+    bool nextC = true, nextRest = true;
 
     void arpRelease() { for (int i = 0; i < arpNoteCount; ++i) playOff(arpNotes[i]); arpNoteCount = 0; }
 
@@ -228,7 +234,15 @@ private:
                 const bool legato = gate >= 0.995f; // full gate overlaps notes, which glides in the legato voice mode
                 if (!legato) arpRelease();
                 arpNoteCount = 0;
-                if (rung > 0 && !tie) arpTrigger(step, rung, accent);
+                if (rung > 0 && !tie) { splitNote(k, accent); arpTrigger(step, rung, accent); arpLastRung = rung; }
+                else if (rung == 0 && params[oscParam(2, oOn)] > 0.5f && (int) params[pCPlays] == cpRests) {
+                    // C fills the gap with the note before it. The walking modes do not move on.
+                    const int seq = arpSeq; arpSeq = std::max(0, arpSeq - 1);
+                    nextC = true; nextRest = false;
+                    arpTrigger(step, arpLastRung, accent);
+                    arpSeq = seq;
+                }
+                nextC = nextRest = true;
                 if (legato) for (int i = 0; i < oldCount; ++i) { bool keep = false; for (int j = 0; j < arpNoteCount; ++j) keep = keep || arpNotes[j] == old[i]; if (!keep) playOff(old[i]); }
             }
             const double start = (double) k * S + ((k & 1) ? swing : 0.0);
@@ -240,6 +254,25 @@ private:
         }
         if (arpPos >= arpGateOff) { arpRelease(); arpGateOff = 1e300; }
         arpPos += advance;
+    }
+
+    // Shares a pattern note between C and the rest of the sound. k counts steps from the start of the song,
+    // so the every-third rhythm runs across the bar line.
+    void splitNote(long long k, bool accent) {
+        nextC = nextRest = true;
+        if (params[oscParam(2, oOn)] < 0.5f) return;
+        const int plays = (int) params[pCPlays];
+        auto mod = [k](long long n) { return ((k % n) + n) % n; };
+        switch (plays) {
+            case cpAccents: nextC = accent; break;
+            case cpNotAccents: nextC = !accent; break;
+            case cpOffbeats: { const long long perBeat = std::max(2LL, std::llround(1.0 / (double) arpRateBeats((int) params[pArpRate]))); nextC = mod(perBeat) == (perBeat + 1) / 2; break; }
+            case cpThirds: nextC = mod(3) == 0; break;
+            case cpTresillo: { const long long s = mod(8); nextC = s == 0 || s == 3 || s == 6; break; }
+            case cpRests: nextC = false; break;
+            default: return;
+        }
+        if (nextC && params[pCAlone] > 0.5f) nextRest = false;
     }
 
     void arpTrigger(int step, int rung, bool accent) {
@@ -282,12 +315,13 @@ private:
         v.random = rng.bi();
         v.age = ++ageCounter;
         v.gate = true; v.sustained = false; v.active = true;
+        v.playC = nextC; v.playRest = nextRest;
         for (auto& e : v.env) e.gate(true);
         if (!wasActive) {
             v.fresh = true;
             for (int o = 0; o < kNumOscs; ++o) {
                 const float pr = params[oscParam(o, oPhaseRand)];
-                for (int u = 0; u < kMaxUnison; ++u) v.osc[o].phase[u] = (double) (rng.uni() * pr);
+                for (int u = 0; u < kMaxUnison; ++u) v.osc[o].phase[u] = (double) ((o == 2 ? rngC : rng).uni() * pr);
                 std::fill(std::begin(v.osc[o].hist), std::end(v.osc[o].hist), 0.0f);
             }
             v.subPhase = 0; v.noiseLp = 0;
@@ -336,7 +370,7 @@ private:
         for (int i = 0; i < kNumMacros; ++i) gsrc[msMacro1 + i] = macroSm[i];
         float gacc[kNumModDests] = {};
         for (int s = 0; s < numSlots; ++s)
-            if (slots[s].dst >= mdFirstGlobal && isGlobalSource(slots[s].src)) gacc[slots[s].dst] += slots[s].amt * gsrc[slots[s].src];
+            if (isGlobalDest(slots[s].dst) && isGlobalSource(slots[s].src)) gacc[slots[s].dst] += slots[s].amt * gsrc[slots[s].src];
         auto gval = [&](int d) { return paramDef(destParam(d)).fromNorm(std::clamp(baseNorm[d] + gacc[d], 0.0f, 1.0f)); };
 
         // ---- voices ----
@@ -351,7 +385,7 @@ private:
             for (int o = 0; o < kNumOscs; ++o) dispPos[o].store(newest->osc[o].pos, std::memory_order_relaxed);
             for (int e = 0; e < kNumEnvs; ++e) dispEnv[e].store(newest->env[e].level, std::memory_order_relaxed);
         } else {
-            for (int o = 0; o < kNumOscs; ++o) dispPos[o].store(baseNorm[o == 0 ? mdAPos : mdBPos], std::memory_order_relaxed);
+            for (int o = 0; o < kNumOscs; ++o) dispPos[o].store(baseNorm[oscDest(o) + 1], std::memory_order_relaxed);
             for (int e = 0; e < kNumEnvs; ++e) dispEnv[e].store(0.0f, std::memory_order_relaxed);
         }
 
@@ -401,16 +435,27 @@ private:
 
         std::fill(tmpL, tmpL + nOS, 0.0f); std::fill(tmpR, tmpR + nOS, 0.0f);
         const bool fresh = v.fresh;
+        // a voice that moves from one half of the sound to the other crosses over in a few milliseconds
+        auto follow = [&](float& mix, bool on) { const float t = on ? 1.0f : 0.0f; if (fresh || std::abs(t - mix) < 1e-3f) mix = t; else mix += (t - mix) * (1.0f - std::exp(-dt / 0.003f)); };
+        follow(v.mixC, v.playC); follow(v.mixRest, v.playRest);
         // FM modulators are read with a fixed delay so the result does not depend on the host block size.
         for (int o = 0; o < kNumOscs; ++o) {
-            const OscState& other = v.osc[1 - o];
+            const int from = modulatorOf(o, (int) params[oscParam(o, oWarpMode)]);
+            if (from < 0) continue;
+            const OscState& other = v.osc[from];
             for (int i = 0; i < nOS; ++i) fmBuf[o][i] = other.hist[(other.histW + (uint32_t) i - (uint32_t) kFmDelay) & 63u];
         }
         for (int o = 0; o < kNumOscs; ++o) {
             OscState& os = v.osc[o];
             const Wavetable* wt = tables[o];
-            const int dB = o == 0 ? mdAPitch : mdBPitch;
+            const int dB = oscDest(o);
             const bool on = params[oscParam(o, oOn)] > 0.5f && wt != nullptr;
+            if (o == 2 && !on) { // costs next to nothing while it is off
+                if (!os.idle) { os.idle = true; std::fill(std::begin(os.hist), std::end(os.hist), 0.0f); std::fill(std::begin(os.gL), std::end(os.gL), 0.0f); std::fill(std::begin(os.gR), std::end(os.gR), 0.0f); }
+                os.pos = norm(dB + 1);
+                continue;
+            }
+            const float part = o == 2 ? v.mixC : v.mixRest;
             const float pitch = basePitch + params[oscParam(o, oOct)] * 12.0f + params[oscParam(o, oSemi)] + params[oscParam(o, oFine)] * 0.01f + acc[dB] * kPitchModRange;
             const double incT = (double) std::min(midiToHz(pitch), sr * 0.45f) / (double) srOS;
             const float posT = norm(dB + 1), warpT = norm(dB + 2), level = norm(dB + 3), pan = val(dB + 4), det = norm(dB + 5), blend = norm(dB + 6);
@@ -425,21 +470,25 @@ private:
                 os.ratio[u] = std::exp2(d * spreadCents / 1200.0f);
                 gU[u] = centre ? gC : gS; sumSq += gU[u] * gU[u];
             }
-            const float normG = level * level * (sumSq > 1e-9f ? 1.0f / std::sqrt(sumSq) : 0.0f) * (on ? 1.0f : 0.0f);
+            const float normG = level * level * (sumSq > 1e-9f ? 1.0f / std::sqrt(sumSq) : 0.0f) * (on ? 1.0f : 0.0f) * part;
             for (int u = 0; u < U; ++u) {
                 const float d = U > 1 ? 2.0f * (float) u / (float) (U - 1) - 1.0f : 0.0f;
                 const float p = std::clamp(pan + d * width * ((u & 1) ? -1.0f : 1.0f), -1.0f, 1.0f), ang = (p + 1.0f) * 0.25f * kPi;
                 tgL[u] = gU[u] * normG * std::cos(ang) * 1.41421356f; tgR[u] = gU[u] * normG * std::sin(ang) * 1.41421356f;
             }
             if (fresh) { os.inc = incT; os.pos = posT; os.warp = warpT; for (int u = 0; u < U; ++u) { os.gL[u] = tgL[u]; os.gR[u] = tgR[u]; } }
+            else if (o == 2 && os.idle) { os.inc = incT; os.pos = posT; os.warp = warpT; }
+            os.idle = false;
             const int warpMode = (int) params[oscParam(o, oWarpMode)];
             float oL[kChunkOS], oR[kChunkOS];
             std::fill(oL, oL + nOS, 0.0f); std::fill(oR, oR + nOS, 0.0f);
             float prevSum = 0, mono[kChunkOS], gM[kMaxUnison];
-            for (int u = 0; u < U; ++u) { prevSum += os.gL[u] + os.gR[u]; gM[u] = sumSq > 1e-9f ? gU[u] / std::sqrt(sumSq) : 0.0f; }
+            for (int u = 0; u < U; ++u) { prevSum += os.gL[u] + os.gR[u]; gM[u] = sumSq > 1e-9f ? gU[u] / std::sqrt(sumSq) : 0.0f; if (o == 2) gM[u] *= v.mixC; } // so C bites only on its own notes
             std::fill(mono, mono + nOS, 0.0f);
-            // an oscillator that is silent in the mix still runs when the other one uses it as an FM modulator
-            const bool feedsFm = (int) params[oscParam(1 - o, oWarpMode)] == 3 && params[oscParam(1 - o, oOn)] > 0.5f;
+            // an oscillator that is silent in the mix still runs when another one uses it as a modulator
+            bool feedsFm = false;
+            for (int p = 0; p < kNumOscs; ++p) feedsFm = feedsFm || (p != o && params[oscParam(p, oOn)] > 0.5f && modulatorOf(p, (int) params[oscParam(p, oWarpMode)]) == o);
+            const bool ring = warpMode >= wRing1;
             if (on && (normG > 0.0f || prevSum > 0.0f || feedsFm)) {
                 const int F = wt->numFrames;
                 const float posScale = (float) (F - 1), inv = 1.0f / (float) nOS;
@@ -460,7 +509,7 @@ private:
                     const float gm = gM[u];
                     for (int i = 0; i < nOS; ++i) {
                         float p = (float) ph;
-                        if (warpMode != 0) {
+                        if (warpMode != wOff && !ring) {
                             const float w = os.warp + warpStep * (float) i;
                             if (warpMode == 1) { const float kb = std::exp2(3.0f * w); p = p / (p + kb * (1.0f - p)); }
                             else if (warpMode == 2) { p *= 1.0f + 7.0f * w; p -= (float) (int) p; }
@@ -481,7 +530,8 @@ private:
                         const float c1 = o1 * 0.48068024766578432f + o2 * 0.17577925564495955f;
                         const float c2 = e1 * -0.246185007019907091f + e2 * 0.24614027139700284f;
                         const float c3 = o1 * -0.36030925263849456f + o2 * 0.10174985775982505f;
-                        const float s = ((c3 * z + c2) * z + c1) * z + c0;
+                        float s = ((c3 * z + c2) * z + c1) * z + c0;
+                        if (ring) s *= 1.0f + (os.warp + warpStep * (float) i) * (1.4f * fm[i] - 1.0f);
                         oL[i] += s * gl; oR[i] += s * gr; mono[i] += s * gm;
                         gl += dgl; gr += dgr;
                         ph += inc; inc += dInc;
@@ -502,7 +552,7 @@ private:
         }
 
         // ---- sub and noise ----
-        const float subT = params[pSubOn] > 0.5f ? norm(mdSubLevel) : 0.0f, noiseT = params[pNoiseOn] > 0.5f ? norm(mdNoiseLevel) : 0.0f;
+        const float subT = params[pSubOn] > 0.5f ? norm(mdSubLevel) * v.mixRest : 0.0f, noiseT = params[pNoiseOn] > 0.5f ? norm(mdNoiseLevel) * v.mixRest : 0.0f;
         if (fresh) { v.subLevel = subT * subT; v.noiseLevel = noiseT * noiseT; }
         const float invN = 1.0f / (float) nOS;
         if (subT > 0.0f || v.subLevel > 0.0f) {

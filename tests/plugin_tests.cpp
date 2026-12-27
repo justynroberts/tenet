@@ -20,11 +20,13 @@ static std::vector<float> render(TenetProcessor& p, int blocks) {
     return out;
 }
 
-int main() {
+// With two numbers, checks one share of the patches: "tenet_plugin_tests 2 4" is the third of four. The rest runs in share 0.
+int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
+    const int share = argc > 2 ? std::atoi(argv[1]) : 0, shares = argc > 2 ? std::max(1, std::atoi(argv[2])) : 1;
     std::printf("state: every factory patch saves, reloads and renders identically\n");
     int differing = 0, silent = 0;
-    for (int i = 0; i < (int) factoryPatches().size(); ++i) {
+    for (int i = share; i < (int) factoryPatches().size(); i += shares) {
         TenetProcessor a; a.setCurrentProgram(i);
         juce::MemoryBlock state; a.getStateInformation(state);
         const auto ra = render(a, 120);
@@ -38,6 +40,7 @@ int main() {
     }
     CHECK(differing == 0, "%d patches render differently after reload", differing);
     CHECK(silent == 0, "%d patches are silent", silent);
+    if (share > 0) { std::printf("\n%d checks, %d failed\n", checks, failures); return failures ? 1 : 0; }
 
     std::printf("import: user wavetable survives a state round trip\n");
     {
@@ -80,7 +83,7 @@ int main() {
 
     std::printf("patterns: separate from the sound\n");
     {
-        auto grid = [](TenetProcessor& p) { std::vector<float> v; for (int i = pArpOn; i < kNumParams; ++i) v.push_back(p.raw(i)->load()); return v; };
+        auto grid = [](TenetProcessor& p) { std::vector<float> v; for (int i = pArpOn; i < pPatternEnd; ++i) v.push_back(p.raw(i)->load()); return v; };
         for (int i = 0; i < (int) namedPatterns().size(); ++i) {
             TenetProcessor p; p.loadPattern(i);
             CHECK(p.patternIndex() == i, "pattern %d (%s) reads back as %s", i, namedPatterns()[(size_t) i].name, p.patternName().toRawUTF8());
@@ -115,6 +118,20 @@ int main() {
         CHECK(juce::Desktop::getInstance().getKioskModeComponent() == nullptr, "full-screen window left behind");
     }
 
+    std::printf("oscillator C: older projects open with it off\n");
+    {
+        TenetProcessor p; p.setCurrentProgram(3); juce::MemoryBlock mb; p.getStateInformation(mb);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(mb.getData(), (int) mb.getSize());
+        std::vector<juce::XmlElement*> gone; // a project from 0.4 has none of C's parameters
+        for (auto* e : xml->getChildIterator()) if (const int id = findParam(e->getStringAttribute("id").toStdString()); id >= pOscCBase) gone.push_back(e);
+        CHECK((int) gone.size() == kNumParams - pOscCBase, "%d of C's parameters in the state", (int) gone.size());
+        for (auto* e : gone) xml->removeChildElement(e, true);
+        juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary(*xml, old);
+        TenetProcessor q; q.setParam(oscParam(2, oOn), 1); q.setParam(pCPlays, 3); q.setStateInformation(old.getData(), (int) old.getSize());
+        CHECK(q.raw(oscParam(2, oOn))->load() < 0.5f && q.raw(pCPlays)->load() < 0.5f, "C was left on");
+        CHECK(render(q, 60) == render(p, 60), "an older project sounds different");
+    }
+
     std::printf("editor: builds and paints in both themes\n");
     {
         TenetProcessor p; p.setCurrentProgram(34); render(p, 60);
@@ -130,6 +147,13 @@ int main() {
                 juce::PNGImageFormat png; juce::FileOutputStream fos(out);
                 if (fos.openedOk()) { fos.setPosition(0); fos.truncate(); png.writeImageToStream(img, fos); }
                 CHECK(img.isValid(), "snapshot");
+                auto* tabs = [&]() -> ui::Tabs* { for (auto* c : ed->getChildComponent(0)->getChildren()) if (auto* t = dynamic_cast<ui::Tabs*>(c)) if (t->getTitle() == "Oscillator shown") return t; return nullptr; }();
+                CHECK(tabs != nullptr, "no tabs for B and C");
+                if (tabs) { // the C side of the panel
+                    tabs->setCurrent(1, true);
+                    juce::FileOutputStream f2(juce::File(dir).getChildFile(theme == 0 ? "tenet-night-c.png" : "tenet-day-c.png"));
+                    if (f2.openedOk()) { f2.setPosition(0); f2.truncate(); png.writeImageToStream(ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f), f2); }
+                }
             }
         }
     }

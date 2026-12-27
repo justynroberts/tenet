@@ -8,7 +8,7 @@
 
 namespace tenet {
 
-constexpr int kNumOscs = 2;
+constexpr int kNumOscs = 3;
 constexpr int kNumEnvs = 3;
 constexpr int kNumLfos = 4;
 constexpr int kNumMacros = 4;
@@ -28,7 +28,8 @@ enum StepParam { tNote, tAccent, tTie, kStepParamCount };
 
 enum ParamId : int {
     pOscBase = 0,
-    pSubOn = pOscBase + kNumOscs * kOscParamCount, pSubShape, pSubOct, pSubLevel,
+    // room for A and B here; C came later and sits at the end
+    pSubOn = pOscBase + 2 * kOscParamCount, pSubShape, pSubOct, pSubLevel,
     pNoiseOn, pNoiseColor, pNoiseLevel,
     pFltOn, pFltType, pFltCutoff, pFltRes, pFltDrive, pFltKey,
     pEnvBase,
@@ -43,10 +44,14 @@ enum ParamId : int {
     pSlotBase,
     pArpOn = pSlotBase + kNumSlots * kSlotParamCount, pArpLatch, pArpMode, pArpRate, pArpStyle, pArpGate, pArpSwing, pArpOct, pArpLen, pArpRise,
     pStepBase,
-    kNumParams = pStepBase + kArpSteps * kStepParamCount
+    pPatternEnd = pStepBase + kArpSteps * kStepParamCount, // the pattern is pArpOn up to here
+    // Added in 0.5. New parameters go at the end, so hosts keep the order they know.
+    pOscCBase = pPatternEnd,
+    pCPlays = pOscCBase + kOscParamCount, pCAlone,
+    kNumParams
 };
 
-inline int oscParam(int osc, int which) { return pOscBase + osc * kOscParamCount + which; }
+inline int oscParam(int osc, int which) { return (osc < 2 ? pOscBase + osc * kOscParamCount : pOscCBase) + which; }
 inline int envParam(int env, int which) { return pEnvBase + env * kEnvParamCount + which; }
 inline int lfoParam(int lfo, int which) { return pLfoBase + lfo * kLfoParamCount + which; }
 inline int slotParam(int slot, int which) { return pSlotBase + slot * kSlotParamCount + which; }
@@ -65,12 +70,30 @@ enum ModDest { mdNone,
                mdLfo1Rate, mdLfo2Rate, mdLfo3Rate, mdLfo4Rate,
                mdFirstGlobal,
                mdDistDrive = mdFirstGlobal, mdChMix, mdDlMix, mdDlFeedback, mdRvMix,
+               mdCPitch, mdCPos, mdCWarp, mdCLevel, mdCPan, mdCDetune, mdCBlend, // per voice, like A and B; at the end so saved routings keep their number
                kNumModDests };
 constexpr int kOscDestCount = 7; // per-oscillator destinations, in the order above
+inline int oscDest(int osc) { return osc == 0 ? mdAPitch : osc == 1 ? mdBPitch : mdCPitch; }
+inline bool isGlobalDest(int d) { return d >= mdFirstGlobal && d <= mdRvMix; }
 constexpr float kPitchModRange = 48.0f; // semitones at 100%
 
 // ---- choice lists --------------------------------------------------------
-inline const std::vector<std::string>& warpModeNames() { static const std::vector<std::string> v{"Off", "Bend", "Sync", "FM"}; return v; }
+enum WarpMode { wOff, wBend, wSync, wFm1, wFm2, wRing1, wRing2 };
+inline const std::vector<std::string>& warpModeNames(int osc) {
+    static const std::vector<std::string> v[kNumOscs] = {{"Off", "Bend", "Sync", "FM B", "FM C", "Ring B", "Ring C"},
+                                                         {"Off", "Bend", "Sync", "FM A", "FM C", "Ring A", "Ring C"},
+                                                         {"Off", "Bend", "Sync", "FM A", "FM B", "Ring A", "Ring B"}};
+    return v[osc];
+}
+// The oscillator that modulates this one in a given warp mode, or -1.
+inline int modulatorOf(int osc, int warpMode) {
+    if (warpMode < wFm1) return -1;
+    const bool second = warpMode == wFm2 || warpMode == wRing2;
+    return second ? (osc == 2 ? 1 : 2) : (osc == 0 ? 1 : 0);
+}
+// Which of the pattern's notes oscillator C joins.
+enum CPlays { cpEvery, cpAccents, cpNotAccents, cpOffbeats, cpThirds, cpTresillo, cpRests };
+inline const std::vector<std::string>& cPlaysNames() { static const std::vector<std::string> v{"Every note", "Accents", "Not accents", "Off-beats", "Every 3rd", "3-3-2", "In the rests"}; return v; }
 inline const std::vector<std::string>& subShapeNames() { static const std::vector<std::string> v{"Sine", "Triangle", "Square"}; return v; }
 inline const std::vector<std::string>& filterTypeNames() { static const std::vector<std::string> v{"LP 12", "LP 24", "BP 12", "BP 24", "HP 12", "HP 24", "Notch"}; return v; }
 inline const std::vector<std::string>& lfoShapeNames() { static const std::vector<std::string> v{"Sine", "Triangle", "Saw up", "Saw down", "Square", "S&H", "Smooth"}; return v; }
@@ -121,7 +144,8 @@ inline const std::vector<std::string>& modDestNames() {
         "B pitch", "B position", "B warp", "B level", "B pan", "B detune", "B blend",
         "Sub level", "Noise level", "Cutoff", "Resonance", "Drive", "Amp level", "Amp pan",
         "LFO 1 rate", "LFO 2 rate", "LFO 3 rate", "LFO 4 rate",
-        "Dist drive", "Chorus mix", "Delay mix", "Delay feedback", "Reverb mix"};
+        "Dist drive", "Chorus mix", "Delay mix", "Delay feedback", "Reverb mix",
+        "C pitch", "C position", "C warp", "C level", "C pan", "C detune", "C blend"};
     return v;
 }
 
@@ -172,7 +196,7 @@ inline ParamDef C(std::string id, std::string name, const std::vector<std::strin
 inline std::vector<ParamDef> build() {
     std::vector<ParamDef> d((size_t) kNumParams);
     for (int o = 0; o < kNumOscs; ++o) {
-        const std::string k = o == 0 ? "a" : "b", n = o == 0 ? "Osc A " : "Osc B ";
+        const std::string k = o == 0 ? "a" : o == 1 ? "b" : "c", n = o == 0 ? "Osc A " : o == 1 ? "Osc B " : "Osc C ";
         auto set = [&](int w, ParamDef p) { d[(size_t) oscParam(o, w)] = std::move(p); };
         set(oOn, B(k + "On", n + "on", o == 0));
         set(oTable, C(k + "Table", n + "table", tableNames(), 0));
@@ -185,11 +209,13 @@ inline std::vector<ParamDef> build() {
         set(oBlend, F(k + "Blend", n + "blend", 0, 1, 0.5f, "%"));
         set(oWidth, F(k + "Width", n + "width", 0, 1, 0.8f, "%"));
         set(oPhaseRand, F(k + "PhaseRand", n + "phase random", 0, 1, 1.0f, "%"));
-        set(oWarpMode, C(k + "WarpMode", n + "warp mode", warpModeNames(), 0));
+        set(oWarpMode, C(k + "WarpMode", n + "warp mode", warpModeNames(o), 0));
         set(oWarp, F(k + "Warp", n + "warp", 0, 1, 0, "%"));
         set(oLevel, F(k + "Level", n + "level", 0, 1, 0.7f, "%"));
         set(oPan, F(k + "Pan", n + "pan", -1, 1, 0));
     }
+    d[pCPlays] = C("cPlays", "Osc C plays", cPlaysNames(), cpEvery);
+    d[pCAlone] = B("cAlone", "Osc C alone", false);
     d[pSubOn] = B("subOn", "Sub on", false);
     d[pSubShape] = C("subShape", "Sub shape", subShapeNames(), 0);
     d[pSubOct] = I("subOct", "Sub octave", -2, 0, -1, "oct");
@@ -283,8 +309,8 @@ inline int findParam(const std::string& id) {
 
 // The parameter that provides the base value for a destination, or -1 (pitch has no single base).
 inline int destParam(int dest) {
-    if (dest >= mdAPitch && dest <= mdBBlend) {
-        const int o = (dest - mdAPitch) / kOscDestCount, w = (dest - mdAPitch) % kOscDestCount;
+    if ((dest >= mdAPitch && dest <= mdBBlend) || (dest >= mdCPitch && dest <= mdCBlend)) {
+        const int o = dest >= mdCPitch ? 2 : (dest - mdAPitch) / kOscDestCount, w = dest - oscDest(o);
         static const int map[kOscDestCount] = {-1, oPos, oWarp, oLevel, oPan, oDetune, oBlend};
         return map[w] < 0 ? -1 : oscParam(o, map[w]);
     }

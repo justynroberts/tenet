@@ -5,7 +5,7 @@
 
 namespace tenet {
 
-inline bool isPatternParam(int id) { return id >= pArpOn && id < kNumParams; }
+inline bool isPatternParam(int id) { return id >= pArpOn && id < pPatternEnd; }
 
 struct NamedPattern {
     const char* name;
@@ -159,7 +159,7 @@ inline int matchPattern(const float* params) {
     for (int i = 0; i < (int) all.size(); ++i) {
         applyNamedPattern(all[(size_t) i], want.data());
         bool same = true;
-        for (int id = pArpMode; id < kNumParams && same; ++id)
+        for (int id = pArpMode; id < pPatternEnd && same; ++id)
             if (id != pArpStyle) same = std::abs(params[id] - want[(size_t) id]) < 0.002f;
         if (same) return i;
     }

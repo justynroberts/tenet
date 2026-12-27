@@ -47,10 +47,10 @@ void TenetEditor::build() {
 
     // ---- sources ----
     for (int o = 0; o < kNumOscs; ++o) {
-        const Role r = o == 0 ? Role::A : Role::B;
-        const int d = o == 0 ? mdAPitch : mdBPitch;
+        const Role r = ui::oscRole(o);
+        const int d = oscDest(o);
         OscUi& u = osc[o];
-        u.on = add<ui::Switch>(proc, oscParam(o, oOn), o == 0 ? "Osc A" : "Osc B", true);
+        u.on = add<ui::Switch>(proc, oscParam(o, oOn), o == 0 ? "Osc A" : "", true);
         u.prev = add<ui::IconButton>(BinaryData::arrowleft_svg, BinaryData::arrowleft_svgSize, "Previous wavetable");
         u.next = add<ui::IconButton>(BinaryData::arrowright_svg, BinaryData::arrowright_svgSize, "Next wavetable");
         u.import = add<ui::IconButton>(BinaryData::folder_svg, BinaryData::folder_svgSize, "Import a wavetable");
@@ -66,6 +66,10 @@ void TenetEditor::build() {
         u.k[8] = bar(oscParam(o, oDetune), "Detune", r, d + 5); u.k[9] = bar(oscParam(o, oBlend), "Blend", r, d + 6);
         u.k[10] = bar(oscParam(o, oWidth), "Width", r);        u.k[11] = bar(oscParam(o, oPhaseRand), "Phase", r);
     }
+    oscTabs = add<ui::Tabs>(juce::StringArray{"Osc B", "Osc C"}, "Oscillator shown");
+    oscTabs->onChange = [this](int i) { showOsc(i + 1); };
+    cPlays = add<ui::Choice>(proc, pCPlays); cPlays->setTooltip("Which of the pattern's notes C joins. In the rests: C fills the gaps with the note before");
+    cAlone = add<ui::Switch>(proc, pCAlone, "On its own"); cAlone->setTooltip("A, B, sub and noise drop out on the notes C plays");
     subOn = add<ui::Switch>(proc, pSubOn, "Sub", true); subShape = add<ui::Choice>(proc, pSubShape);
     mixK[0] = bar(pSubOct, "Octave", Role::Text, 0, 54, 44); mixK[1] = bar(pSubLevel, "Level", Role::Text, mdSubLevel, 54, 44);
     noiseOn = add<ui::Switch>(proc, pNoiseOn, "Noise", true);
@@ -119,7 +123,18 @@ void TenetEditor::build() {
     dlTime = bar(pDlTime, "Time"); fxK[5] = bar(pDlFeedback, "Feedback", Role::Text, mdDlFeedback); fxK[6] = bar(pDlTone, "Tone"); fxK[7] = bar(pDlMix, "Mix", Role::Text, mdDlMix);
     rvOn = add<ui::Switch>(proc, pRvOn, "Reverb", true); fxK[8] = bar(pRvSize, "Size"); fxK[9] = bar(pRvDamp, "Damping"); fxK[10] = bar(pRvMix, "Mix", Role::Text, mdRvMix);
     scope = add<ui::ScopeView>(proc); master = bar(pMaster, "Master", Role::Text, 0, 60, 60);
-    showEnv(0); showLfo(0);
+    showEnv(0); showLfo(0); showOsc(1);
+}
+
+void TenetEditor::showOsc(int index) {
+    rightOsc = index;
+    for (int o = 1; o < kNumOscs; ++o) {
+        const bool v = o == index; const OscUi& u = osc[o];
+        for (juce::Component* c : std::initializer_list<juce::Component*>{u.on, u.prev, u.next, u.import, u.warpMode, u.view}) c->setVisible(v);
+        for (auto* k : u.k) k->setVisible(v);
+    }
+    cPlays->setVisible(index == 2); cAlone->setVisible(index == 2);
+    content.repaint(kRightX, kB1, 394, kB2 - kB1);
 }
 
 void TenetEditor::showEnv(int index) {
@@ -158,16 +173,18 @@ void TenetEditor::layout() {
 
     // ---- sources ----
     for (int o = 0; o < kNumOscs; ++o) {
-        OscUi& u = osc[o]; const int x = o * 410 + 16, w = 378;
-        u.on->setBounds(x, B1 + 8, 76, 20);
-        u.prev->setBounds(x + 78, B1 + 8, 22, 20); u.next->setBounds(x + 100, B1 + 8, 22, 20);
-        u.nameArea = {x + 128, B1 + 8, 128, 20}; u.import->setBounds(x + 256, B1 + 8, 22, 20);
+        OscUi& u = osc[o]; const int x = o == 0 ? 16 : kRightX, w = 378, name = o == 0 ? 78 : 112; // B and C sit in the same place
+        u.on->setBounds(x, B1 + 8, o == 0 ? 76 : 16, 20);
+        u.prev->setBounds(x + name, B1 + 8, 22, 20); u.next->setBounds(x + name + 22, B1 + 8, 22, 20);
+        u.nameArea = {x + name + 50, B1 + 8, 206 - name, 20}; u.import->setBounds(x + 256, B1 + 8, 22, 20);
         u.warpMode->setBounds(x + w - 78, B1 + 8, 78, 20);
-        u.view->setBounds(x, B1 + 34, w, 76);
+        u.view->setBounds(x, B1 + 34, w, o == 2 ? 50 : 76);
         rows({u.k[0], u.k[1], u.k[2], u.k[3], u.k[4], u.k[5]}, x, B1 + 114, 181);
         rows({u.k[6], u.k[7], u.k[8], u.k[9], u.k[10], u.k[11]}, x + 197, B1 + 114, 181);
-        rules.push_back({(o + 1) * 410, B1, 1, B2 - B1});
+        if (o < 2) rules.push_back({(o + 1) * 410, B1, 1, B2 - B1});
     }
+    oscTabs->setBounds(kRightX + 18, B1 + 7, 94, 22);
+    cPlays->setBounds(kRightX + 66, B1 + 88, 115, 20); cAlone->setBounds(kRightX + 197, B1 + 88, 110, 20);
     const int ex = 836, ew = 156, vx = 1008;
     subOn->setBounds(ex, B1 + 8, 60, 20); subShape->setBounds(ex + 66, B1 + 8, 90, 20);
     rows({mixK[0], mixK[1]}, ex, B1 + 34, ew);
@@ -322,11 +339,13 @@ void TenetEditor::paintContent(juce::Graphics& g) {
     g.setFont(look.font(11.5f, 0)); g.setColour(pal.muted);
     g.drawText(category + ", " + juce::String(juce::jmax(0, shownVoices)) + (shownVoices == 1 ? " voice" : " voices"), patchNameArea.withTrimmedLeft(nameW + 12), juce::Justification::centredLeft, false);
     for (int o = 0; o < kNumOscs; ++o) {
+        if (!oscShown(o)) continue;
         g.setFont(look.font(11.5f, 1)); g.setColour(pal.text);
         g.drawText(osc[o].shownName, osc[o].nameArea, juce::Justification::centredLeft, true);
     }
     g.setFont(look.font(12.5f, 1)); g.setColour(proc.raw(pArpOn)->load() > 0.5f ? pal.text : pal.muted);
     g.drawText(shownPattern, patternNameArea, juce::Justification::centredLeft, true);
+    if (rightOsc == 2) { g.setFont(look.font(11.5f, 0)); g.setColour(pal.muted); g.drawText("Plays", kRightX, kB1 + 88, 60, 20, juce::Justification::centredLeft, false); }
     for (const auto& c : captions) {
         g.setFont(look.font(c.heading ? 12.5f : 11.5f, c.heading ? 2 : 0)); g.setColour(c.heading ? pal.text : pal.muted);
         g.drawText(c.text, c.area, juce::Justification::centredLeft, false);
@@ -340,6 +359,13 @@ void TenetEditor::timerCallback() {
         osc[o].view->tick();
         const juce::String n = proc.tableName(o);
         if (n != osc[o].shownName) { osc[o].shownName = n; content.repaint(osc[o].nameArea); }
+    }
+    oscTabs->setMarks({proc.raw(oscParam(1, oOn))->load() > 0.5f ? look.pal.b : juce::Colour(), proc.raw(oscParam(2, oOn))->load() > 0.5f ? look.pal.c : juce::Colour()});
+    { // sharing notes out needs a pattern to share, and there is nothing to drop out of when C plays them all or only the rests
+        const bool pattern = proc.raw(pArpOn)->load() > 0.5f; const int plays = (int) proc.raw(pCPlays)->load();
+        const bool alone = pattern && plays != cpEvery && plays != cpRests;
+        if (cPlays->isEnabled() != pattern) { cPlays->setEnabled(pattern); cPlays->setAlpha(pattern ? 1.0f : 0.4f); }
+        if (cAlone->isEnabled() != alone) { cAlone->setEnabled(alone); cAlone->setAlpha(alone ? 1.0f : 0.4f); }
     }
     grid->tick(); fltView->tick(); envView->tick(); lfoView->tick(); scope->tick();
     const juce::String name = proc.patchName(); const int voices = proc.engine.dispVoices.load();

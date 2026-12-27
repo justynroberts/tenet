@@ -1,16 +1,17 @@
 # Tenet
 
-A two-oscillator wavetable synth with a built-in pattern generator, made for trance leads, plucks, basses and pads. VST3 and AU on macOS. A Fintonlabs project.
+A three-oscillator wavetable synth with a built-in pattern generator, made for trance leads, plucks, basses and pads. VST3 and AU on macOS. A Fintonlabs project.
 
 ![Tenet, night theme](docs/tenet-night.png)
 
-## What is in v0.4
+## What is in v0.5
 
 | Area | What you get |
 |---|---|
-| Oscillators | 2 wavetable oscillators, up to 256 frames each, band-limited mipmaps, position morph |
+| Oscillators | 3 wavetable oscillators, up to 256 frames each, band-limited mipmaps, position morph |
 | Unison | 1 to 8 voices per oscillator with detune, blend, width and phase scatter |
-| Warp | Bend, Sync, and FM from the other oscillator |
+| Warp | Bend, Sync, and FM or ring modulation from either of the other two oscillators |
+| Oscillator C | Off by default. Can share the pattern with the rest: every note, accents, not accents, off-beats, every 3rd, 3-3-2, or only in the rests, with A and B playing along or dropping out |
 | Extras | Sub oscillator (sine, triangle, square) and coloured noise |
 | Filter | TPT state variable: LP, BP, HP at 12 and 24 dB, notch, with drive and key tracking |
 | Modulation | 3 envelopes, 4 LFOs (7 shapes, tempo sync), 4 macros, 16-slot matrix |
@@ -18,7 +19,7 @@ A two-oscillator wavetable synth with a built-in pattern generator, made for tra
 | Effects | Distortion, chorus, delay (sync, ping-pong), reverb |
 | Wavetables | 50 built-in tables, 9 computed and 41 sampled, grouped in the menu as Drawn, Instruments, Digital and Analogue, plus WAV import (2048 samples per frame) |
 | Pattern | Arp with 7 modes and a 16-step grid: rung of the held chord, accent and tie per step. 100 named patterns, and twelve styles that write new grids on demand |
-| Patches | 232 level-matched factory patches, user patches saved as files |
+| Patches | 244 level-matched factory patches, user patches saved as files |
 | UI | Every parameter as a labelled value row, wavetables as ribbon maps, Night and Day themes, resizable from 70% to 200%, and full screen |
 
 ## Build on a Mac

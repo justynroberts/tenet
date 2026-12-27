@@ -22,7 +22,7 @@ private:
         void mouseDown(const juce::MouseEvent& e) override { 
             if (ed.patchNameArea.contains(e.getPosition())) ed.showPatchMenu();
             else if (ed.patternNameArea.contains(e.getPosition())) ed.showPatternMenu();
-            else for (int o = 0; o < tenet::kNumOscs; ++o) if (ed.osc[o].nameArea.contains(e.getPosition())) ed.showTableMenu(o);
+            else for (int o = 0; o < tenet::kNumOscs; ++o) if (ed.oscShown(o) && ed.osc[o].nameArea.contains(e.getPosition())) ed.showTableMenu(o);
         }
     };
     // Covers the display with the panel. The panel itself moves across, so nothing is built twice.
@@ -46,6 +46,8 @@ private:
     void showAbout();
     void savePatchDialog();
     void importTable(int osc);
+    void showOsc(int index);     // B and C share the right-hand panel
+    bool oscShown(int o) const { return o == 0 || o == rightOsc; }
     void showEnv(int index);
     void showLfo(int index);
     void newPattern();
@@ -71,6 +73,8 @@ private:
     ui::Tabs* themeTabs = nullptr;
     ui::ScopeView* scope = nullptr;
     struct OscUi { ui::Switch* on; ui::IconButton *prev, *next, *import; ui::Choice* warpMode; ui::RibbonView* view; ui::Bar* k[12]; juce::Rectangle<int> nameArea; juce::String shownName; } osc[tenet::kNumOscs] = {};
+    ui::Tabs* oscTabs = nullptr; int rightOsc = 1; ui::Choice* cPlays = nullptr; ui::Switch* cAlone = nullptr;
+    static constexpr int kRightX = 426;
     ui::Switch *subOn = nullptr, *noiseOn = nullptr; ui::Choice *subShape = nullptr, *voiceMode = nullptr;
     ui::Bar *mixK[8] = {}, *macro[tenet::kNumMacros] = {}, *master = nullptr;
     ui::Switch *arpOn = nullptr, *arpLatch = nullptr; ui::Choice *arpMode = nullptr, *arpRate = nullptr, *arpStyle = nullptr; ui::Bar* arpK[5] = {}; ui::StepGrid* grid = nullptr;
