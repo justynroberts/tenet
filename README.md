@@ -4,7 +4,7 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 
 ![Tenet, night theme](docs/tenet-night.png)
 
-## What is in v0.8
+## What is in v0.9
 
 | Area | What you get |
 |---|---|
@@ -19,7 +19,7 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 | Effects | Distortion, chorus, delay (sync, ping-pong), reverb |
 | Wavetables | 86 built-in tables, 9 computed and 77 sampled, grouped in the menu as Drawn, Instruments, Recorded, Digital, Shaped and Analogue, plus WAV import (2048 samples per frame) |
 | Pattern | Arp with 7 modes and a 16-step grid: rung of the held chord, accent and tie per step. 223 named patterns, 105 of them fixed sequences of up to 64 steps, and twelve styles that write new grids on demand |
-| Patches | 334 level-matched factory patches, user patches saved as files |
+| Patches | 395 level-matched factory patches, 66 of them using all three oscillators, user patches saved as files |
 | Two pages | Sound shows all three oscillators and everything that shapes them. Pattern has the full list of patterns, a large grid and its settings. Both can be picked from the header at any time |
 | UI | Every parameter as a labelled value row, wavetables as ribbon maps, Night and Day themes, resizable from 70% to 200%, and full screen |
 
