@@ -139,6 +139,7 @@ public:
         h = (h ^ (uint32_t) (int) proc.raw(tenet::pArpMode)->load()) * 16777619u;
         h = (h ^ (uint32_t) (int) proc.raw(tenet::pPhrase)->load()) * 16777619u;
         h = (h ^ (uint32_t) (int) proc.raw(tenet::pPhraseKey)->load()) * 16777619u;
+        h = (h ^ (uint32_t) (int) proc.raw(tenet::pReach)->load()) * 16777619u;
         const int step = proc.engine.dispArpStep.load();
         if (h != hash || step != shownStep) { hash = h; shownStep = step; repaint(); }
     }
@@ -211,10 +212,11 @@ private:
         const float dim = on ? 1.0f : 0.45f;
         const int count = (int) ph.steps.size(), perBeat = juce::jmax(2, juce::roundToInt(1.0f / tenet::arpRateBeats((int) proc.raw(tenet::pArpRate)->load())));
         const int key = (int) proc.raw(tenet::pPhraseKey)->load(), chord[4] = {57, 60, 64, 69};
+        const int limit = tenet::patternTop(chord[0], chord[3], tenet::reachSemitones((int) proc.raw(tenet::pReach)->load()), 0);
         std::vector<std::array<int, 16>> notes((size_t) count); std::vector<int> n((size_t) count);
         int lo = 127, hi = 0;
         for (int t = 0; t < count; ++t) {
-            n[(size_t) t] = tenet::phraseNotes(ph, ph.steps[(size_t) t], chord, chord, 4, key, 0, notes[(size_t) t].data(), 16);
+            n[(size_t) t] = tenet::phraseNotes(ph, ph.steps[(size_t) t], chord, chord, 4, key, 0, notes[(size_t) t].data(), 16, limit);
             for (int i = 0; i < n[(size_t) t]; ++i) { lo = juce::jmin(lo, notes[(size_t) t][(size_t) i]); hi = juce::jmax(hi, notes[(size_t) t][(size_t) i]); }
         }
         if (hi < lo) return;

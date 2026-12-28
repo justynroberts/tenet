@@ -93,6 +93,7 @@ inline void additive(const std::vector<double>& amp, const std::vector<double>& 
 struct SampledTable { int frames; int16_t data[12 * 512]; };
 inline constexpr SampledTable kSampledTables[] = {
 #include "Waves.inc"
+#include "MoreWaves.inc" // VCSL recordings and WaveEdit Online tables, both CC0; written by tools/build_more_waves.py
 };
 inline double lerp(double a, double b, double t) { return a + (b - a) * t; }
 } // namespace detail
@@ -332,7 +333,7 @@ inline std::vector<uint8_t> encodeWav16(const std::vector<float>& l, const std::
 }
 
 #ifndef TENET_BUILDING_TABLES // the tool that writes Waves.inc has to compile before it is complete
-static_assert(sizeof(detail::kSampledTables) / sizeof(detail::kSampledTables[0]) == 41, "one entry per sampled name in tableNames()");
+static_assert(sizeof(detail::kSampledTables) / sizeof(detail::kSampledTables[0]) == 41 + 36, "one entry per sampled name in tableNames()");
 #endif
 
 } // namespace tenet

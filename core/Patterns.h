@@ -5,7 +5,7 @@
 
 namespace tenet {
 
-inline bool isPatternParam(int id) { return (id >= pArpOn && id < pPatternEnd) || id == pPhrase || id == pPhraseKey; }
+inline bool isPatternParam(int id) { return (id >= pArpOn && id < pPatternEnd) || id == pPhrase || id == pPhraseKey || id == pReach; }
 
 struct NamedPattern {
     const char* name;
@@ -15,9 +15,9 @@ struct NamedPattern {
     float gate = 0.55f, swing = 0;
     int length = 16, rise = 0;
     int phrase = 0; // 1 and up: a fixed sequence from Phrases.h, and the grid is not used
-    // Latch and the key stay as the player has them. A fixed sequence leaves the grid and its settings alone too.
+    // Latch, the key and the range stay as the player has them. A fixed sequence leaves the grid and its settings alone too.
     bool sets(int id) const {
-        if (!isPatternParam(id) || id == pArpLatch || id == pArpStyle || id == pPhraseKey) return false;
+        if (!isPatternParam(id) || id == pArpLatch || id == pArpStyle || id == pPhraseKey || id == pReach) return false;
         return phrase == 0 || id == pArpOn || id == pArpRate || id == pArpGate || id == pArpSwing || id == pArpRise || id == pPhrase;
     }
 };

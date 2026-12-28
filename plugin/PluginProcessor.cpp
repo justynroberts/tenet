@@ -7,7 +7,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout TenetProcessor::createLayout
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     for (int i = 0; i < kNumParams; ++i) {
         const ParamDef& d = paramDef(i);
-        const juce::ParameterID pid(d.id, i >= pPhrase ? 3 : i >= pOscCBase ? 2 : 1); // the version a parameter arrived in, which Audio Units order by
+        const juce::ParameterID pid(d.id, i >= pReach ? 4 : i >= pPhrase ? 3 : i >= pOscCBase ? 2 : 1); // the version a parameter arrived in, which Audio Units order by
         switch (d.kind) {
             case Kind::Bool: layout.add(std::make_unique<juce::AudioParameterBool>(pid, d.name, d.def > 0.5f)); break;
             case Kind::Int: layout.add(std::make_unique<juce::AudioParameterInt>(pid, d.name, (int) d.min, (int) d.max, (int) d.def, juce::AudioParameterIntAttributes().withLabel(d.unit))); break;
@@ -254,8 +254,12 @@ void TenetProcessor::applyState(const juce::ValueTree& stateIn) {
     juce::ValueTree state = stateIn.createCopy();
     const juce::ValueTree tables = state.getChildWithName("Tables");
     state.removeChild(tables, nullptr);
+    // Saved before 0.8, when patterns had no limit: one that is in use keeps its notes. A project without a pattern gets the new default.
+    const bool noLimit = !state.getChildWithProperty("id", juce::String(paramDef(pReach).id)).isValid()
+        && ((bool) state.getProperty("patternOwned", false) || (float) state.getChildWithProperty("id", juce::String(paramDef(pArpOn).id)).getProperty("value", 0.0f) > 0.5f);
     restoring = true;
     apvts.replaceState(state);
+    if (noLimit) ranged[(size_t) pReach]->setValueNotifyingHost(ranged[(size_t) pReach]->convertTo0to1(0.0f));
     // JUCE keeps a switch's raw host value (0.88 counts as on) and skips the restore when the on/off state already matches.
     for (auto* p : ranged)
         if (p->isBoolean()) {

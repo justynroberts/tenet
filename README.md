@@ -4,7 +4,7 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 
 ![Tenet, night theme](docs/tenet-night.png)
 
-## What is in v0.7
+## What is in v0.8
 
 | Area | What you get |
 |---|---|
@@ -17,9 +17,9 @@ A three-oscillator wavetable synth with a built-in pattern generator, made for t
 | Modulation | 3 envelopes, 4 LFOs (7 shapes, tempo sync), 4 macros, 16-slot matrix |
 | Voices | 16-voice poly, mono and legato with glide, sustain pedal |
 | Effects | Distortion, chorus, delay (sync, ping-pong), reverb |
-| Wavetables | 50 built-in tables, 9 computed and 41 sampled, grouped in the menu as Drawn, Instruments, Digital and Analogue, plus WAV import (2048 samples per frame) |
+| Wavetables | 86 built-in tables, 9 computed and 77 sampled, grouped in the menu as Drawn, Instruments, Recorded, Digital, Shaped and Analogue, plus WAV import (2048 samples per frame) |
 | Pattern | Arp with 7 modes and a 16-step grid: rung of the held chord, accent and tie per step. 223 named patterns, 105 of them fixed sequences of up to 64 steps, and twelve styles that write new grids on demand |
-| Patches | 244 level-matched factory patches, user patches saved as files |
+| Patches | 334 level-matched factory patches, user patches saved as files |
 | Two pages | Sound shows all three oscillators and everything that shapes them. Pattern has the full list of patterns, a large grid and its settings. Both can be picked from the header at any time |
 | UI | Every parameter as a labelled value row, wavetables as ribbon maps, Night and Day themes, resizable from 70% to 200%, and full screen |
 
@@ -70,7 +70,7 @@ g++ -O3 -std=c++17 -I core tools/bench.cpp -o bench && ./bench
 | `tools/` | CPU benchmark, patch level calibration and audio tour renderer |
 | `assets/` | Typeface and icons, compiled into the binary |
 
-Every parameter is defined once in `core/Params.h`. The JUCE parameter list, the matrix destinations and the factory patches all come from that table. Factory patches live in `core/Presets.h` and `core/MorePresets.h`, patterns in `core/Patterns.h` and `core/Phrases.h`, and the sampled waves in `core/Waves.inc` (rebuilt by `tools/build_waves.cpp`); after editing one, run `tenet_patch_levels --calibrate core/PresetLevels.inc` to re-match levels.
+Every parameter is defined once in `core/Params.h`. The JUCE parameter list, the matrix destinations and the factory patches all come from that table. Factory patches live in `core/Presets.h` and `core/MorePresets.h`, patterns in `core/Patterns.h` and `core/Phrases.h`, and the sampled waves in `core/Waves.inc` and `core/MoreWaves.inc` (rebuilt by `tools/build_waves.cpp` and `tools/build_more_waves.py`); after editing one, run `tenet_patch_levels --calibrate core/PresetLevels.inc` to re-match levels.
 
 Tenet was called FinTrance up to v0.2. It keeps the same plugin codes, so projects made with FinTrance open in Tenet.
 
@@ -92,11 +92,14 @@ The pattern has its own page and its own browser, apart from the sound. Switch i
 | Octaves | Range for the classic modes |
 | Length | Steps before the grid repeats |
 | Rise | Lifts the whole figure one chord tone per bar, starting again after this many bars |
-| Key | For patterns written in a key: moves their fixed notes and scale steps to yours. The notes you hold are never moved |
+| Key | For patterns written in a key. Your chord (the default): their fixed notes and scale steps follow the chord you hold, major or minor. A note name keeps them in that key, and As written leaves them alone. The notes you hold are never moved |
+| Range | How far above your lowest note a pattern may climb, 1.5 octaves unless you change it. Higher notes drop by octaves, so they stay in the chord, and nothing goes above C6 unless you hold it. A sound that plays an octave up gets an octave less. No limit is how it worked before 0.8, and projects saved with a pattern then keep it |
 | Latch | Keeps playing after you let go, until the next chord |
 | acc and tie lanes | Accent a step, or hold the previous note through it |
 
-Click a cell to place a note and click it again for a rest. With the grid focused, the arrow keys move and change the step, `a` toggles accent and `t` toggles tie. ### Fixed sequences
+Click a cell to place a note and click it again for a rest. With the grid focused, the arrow keys move and change the step, `a` toggles accent and `t` toggles tie.
+
+### Fixed sequences
 
 ![A fixed sequence of 32 steps](docs/tenet-sequence.png)
 
@@ -121,5 +124,7 @@ Click the folder icon next to an oscillator's table name and pick a WAV. Tenet r
 
 - JUCE is used under its AGPLv3 or commercial terms. Check which applies before distributing binaries.
 - Sometype Mono is under the SIL Open Font Licence (`assets/OFL-SometypeMono.txt`).
-- The 22 sampled wavetables are built from [Adventure Kid Waveforms](https://github.com/KristofferKarlAxelEkstrand/AKWF-FREE) by Kristoffer Ekstrand, CC0 1.0 (public domain).
+- 41 sampled wavetables are built from [Adventure Kid Waveforms](https://github.com/KristofferKarlAxelEkstrand/AKWF-FREE) by Kristoffer Ekstrand, CC0 1.0 (public domain).
+- 24 are built from recordings in the [Versilian Community Sample Library](https://github.com/sgossner/VCSL), CC0 1.0.
+- 12 are built from tables shared on [WaveEdit Online](https://waveeditonline.com), CC0 1.0.
 - Icons are from Remix Icon, Apache 2.0 licence.
