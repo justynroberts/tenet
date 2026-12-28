@@ -1,5 +1,6 @@
 // Engine acceptance tests. Plain C++, no host needed: build and run.
 #include "../core/Engine.h"
+#include "../core/Patterns.h"
 #include <cstdlib>
 #include <iterator>
 #include <cstdio>
@@ -11,7 +12,7 @@ static int failures = 0, checks = 0;
 #define CHECK(cond, ...) do { ++checks; if (!(cond)) { ++failures; std::printf("  FAIL: "); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
 static const double SR = 48000.0;
-static std::unique_ptr<Wavetable> gTables[64];
+static std::unique_ptr<Wavetable> gTables[128];
 static const Wavetable* table(int i) { if (!gTables[i]) gTables[i] = makeFactoryTable(i); return gTables[i].get(); }
 
 struct Rig {
@@ -413,6 +414,40 @@ static void testOscC() {
     }
 }
 
+// Every named pattern over several chords, counted with the oscillators off so it takes a second and not minutes.
+static void testReach() {
+    std::printf("range: patterns stay near the hand and in the chord's scale\n");
+    struct Seen { int highest = 0, notes = 0, outside = 0; };
+    auto play = [](const NamedPattern& np, const std::vector<int>& keys, int reach, int key, float octave = 0, int rise = 0) {
+        Engine e; e.prepare(8000); for (int i = 0; i < kNumParams; ++i) e.params[i] = paramDef(i).def;
+        std::vector<float> v((size_t) kNumParams, 0.0f); applyNamedPattern(np, v.data());
+        for (int i = 0; i < kNumParams; ++i) if (np.sets(i)) e.params[i] = v[(size_t) i];
+        for (int o = 0; o < kNumOscs; ++o) { e.params[oscParam(o, oOn)] = octave != 0 && o == 0; e.setWavetable(o, table(0)); }
+        e.params[oscParam(0, oOct)] = octave; e.params[pFltOn] = 0; e.params[pReach] = (float) reach; e.params[pPhraseKey] = (float) key; if (rise) e.params[pArpRise] = (float) rise;
+        e.setTempo(240); for (int k : keys) e.noteOn(k, 0.8f);
+        const ChordKey ck = chordKey(keys.data(), (int) keys.size()); bool in[12] = {};
+        for (int d : {0, 2, 4, 5, 7, 9, 11}) if (ck.third != 3) in[(ck.root + d) % 12] = true;
+        for (int d : {0, 2, 3, 5, 7, 8, 10, 11}) if (ck.third != 4) in[(ck.root + d) % 12] = true;
+        Seen s; float l[32], r[32]; uint32_t at = 0;
+        for (int b = 0; b < (octave != 0 ? 250 : 1000); ++b) { e.process(l, r, 32); for (const uint32_t n = e.arpLogCount.load(); at < n; ++at) { const int k = e.arpLog[at & 63u].note; s.highest = std::max(s.highest, k); ++s.notes; s.outside += !in[k % 12]; } }
+        return s;
+    };
+    const std::vector<std::vector<int>> chords{{60}, {72}, {60, 64, 67}, {57, 60, 64}, {52, 55, 59, 62}};
+    for (const auto& c : chords) for (const auto& np : namedPatterns()) {
+        const Seen s = play(np, c, 2, kKeyFromChord);
+        CHECK(s.notes > 0 && s.highest <= std::max(c.back(), std::min(c.front() + 19, kTopNote)), "%s over %d climbs to %d", np.name, c.front(), s.highest);
+        CHECK(s.outside == 0, "%s over %d plays %d notes outside the scale", np.name, c.front(), s.outside);
+    }
+    const auto& music = namedPatterns()[(size_t) findPattern("Music Box")];
+    CHECK(play(music, {60}, 0, 0).highest > 100, "no limit should leave the old notes alone");
+    CHECK(play(music, {60, 64, 67}, 2, 0, 1).highest <= 72, "a sound an octave up should get an octave less");
+    CHECK(play(music, {96, 100, 103}, 2, 0).highest == 103, "keys held above the limit were moved");
+    CHECK(play(music, {60, 64, 67}, 2, 0, 0, 8).highest <= 79, "rise climbed past the limit");
+    { const int am7[] = {57, 60, 64, 67}, cInv[] = {52, 55, 60}, fifth[] = {48, 55};
+      const ChordKey a = chordKey(am7, 4), c = chordKey(cInv, 3), f = chordKey(fifth, 2);
+      CHECK(a.root == 9 && a.third == 3 && c.root == 0 && c.third == 4 && f.root == 0 && f.third == 0, "chord read as %d/%d, %d/%d, %d/%d", a.root, a.third, c.root, c.third, f.root, f.third); }
+}
+
 static void testPhrases() {
     std::printf("fixed sequences: every one reads, sounds and lets go\n");
     auto rig = [](int phrase) { auto g = std::make_unique<Rig>(); g->e.setTempo(120); g->e.params[pArpOn] = 1; g->e.params[pPhrase] = (float) phrase; g->e.params[pArpRate] = 3; return g; };
@@ -468,7 +503,7 @@ static void testPhrases() {
 int main(int argc, char** argv) {
     // With two numbers, runs one share of the tests: "tenet_engine_tests 1 3" is the second of three.
     const int share = argc > 2 ? std::atoi(argv[1]) : 0, shares = argc > 2 ? std::max(1, std::atoi(argv[2])) : 1;
-    void (*const all[])() = {testOscC, testPattern, testPhrases, testTables, testTuning, testAliasing, testMipBoundaries, testFilter, testEnvelope, testVoices, testImport, testDeterminism, testMatrix};
+    void (*const all[])() = {testOscC, testPattern, testPhrases, testReach, testTables, testTuning, testAliasing, testMipBoundaries, testFilter, testEnvelope, testVoices, testImport, testDeterminism, testMatrix};
     for (int i = 0; i < (int) std::size(all); ++i) if (i % shares == share) all[i]();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

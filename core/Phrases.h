@@ -187,26 +187,64 @@ inline int scaleShift(int note, int steps, StepScale scale, int key) {
     return base + 12 * oct + deg[d - 7 * oct];
 }
 
+// ---- how high a pattern may go ----
+// The rungs past the top of a chord carry on an octave up, so a high rung over one or two keys used to land octaves above the hand.
+// span: semitones above the lowest held note, 0 for no limit. octaveUp: how far the sound itself plays above its keys.
+// The notes you hold are never moved, so the limit is at least the highest of them.
+constexpr int kTopNote = 84; // C6
+inline int patternTop(int lowest, int highest, int span, int octaveUp) { return span <= 0 ? 127 : std::max(highest, std::min(lowest + span, kTopNote - 12 * octaveUp)); }
+inline int foldUnder(int note, int top) { while (note > top) note -= 12; return note; } // down by octaves, so it stays in the chord
+
+// ---- the key a sequence plays in ----
+constexpr int kKeyFromChord = 13; // after "As written" and the twelve names
+struct ChordKey { int root; int third; }; // pitch class; 3 minor, 4 major, 0 when the chord does not say
+inline ChordKey chordKey(const int* low, int n) {
+    bool pc[12] = {}; for (int i = 0; i < n; ++i) pc[((low[i] % 12) + 12) % 12] = true;
+    const int bottom = ((low[0] % 12) + 12) % 12;
+    int best = bottom, bestScore = -1;
+    for (int r = 0; r < 12; ++r) {
+        if (!pc[r]) continue;
+        const int score = (pc[(r + 7) % 12] ? 3 : 0) + (pc[(r + 3) % 12] || pc[(r + 4) % 12] ? 2 : 0) + (r == bottom ? 1 : 0);
+        if (score > bestScore) { best = r; bestScore = score; }
+    }
+    const bool minor = pc[(best + 3) % 12], major = pc[(best + 4) % 12];
+    return {best, minor == major ? 0 : minor ? 3 : 4};
+}
+
 // The notes one step plays, written to out. Shared by the engine and the picture of the pattern, so they cannot disagree.
 // low: the held notes from the bottom up. played: the same notes in the order they were pressed.
-// key: 0 plays it in the key it was written in, 1 to 12 moves that key to C, C# and so on. lift: chord tones to climb.
-inline int phraseNotes(const Phrase& ph, const PhraseStep& s, const int* low, const int* played, int n, int key, int lift, int* out, int maxOut) {
+// key: 0 plays it in the key it was written in, 1 to 12 moves that key to C, C# and so on, 13 takes the key from the held chord.
+// lift: chord tones to climb. top: the highest note allowed, from patternTop.
+inline int phraseNotes(const Phrase& ph, const PhraseStep& s, const int* low, const int* played, int n, int key, int lift, int* out, int maxOut, int top = 127) {
     if (s.kind != pkNote || n < 1) return 0;
     int root = ph.root;
+    StepScale scale = ph.scale;
+    const bool follow = key == kKeyFromChord;
+    if (follow) {
+        const ChordKey c = chordKey(low, n);
+        key = c.root + 1;
+        if (scale != skChord && c.third == 4) scale = skMajor;
+        else if (scale == skSemitones || (scale == skMajor && c.third == 3)) scale = skMinor;
+    }
     if (key > 0) root += ((key - 1 - root) % 12 + 18) % 12 - 6; // the nearest note of that name
     int count = 0;
     auto put = [&](int note) {
         for (int o = 0; o < 6; ++o) {
             if (!(s.octaves & (1 << o))) continue;
             int v = note + 12 * (o - 2);
-            while (v > 127) v -= 12;
+            v = foldUnder(v, std::min(top, 127));
             while (v < 0) v += 12;
             bool have = false; for (int i = 0; i < count; ++i) have = have || out[i] == v;
             if (!have && count < maxOut) out[count++] = v;
         }
     };
     auto onLadder = [&](const int* src, int i) { const int oct = (i >= 0 ? i : i - n + 1) / n; return src[i - n * oct] + 12 * oct; }; // past the top of the chord: an octave up
-    auto shifted = [&](int note) { return scaleShift(note, s.shift, ph.scale, root % 12); };
+    auto shifted = [&](int note) {
+        if (!follow || ph.scale != skSemitones || s.shift == 0) return scaleShift(note, s.shift, scale, root % 12);
+        const int v = note + s.shift; // written in semitones: a note outside the scale moves up to the next one inside it
+        static const int maj[12] = {0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0}, min[12] = {0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1};
+        return v + (scale == skMajor ? maj : min)[((v - root) % 12 + 12) % 12];
+    };
     if (s.fixedRoot) { put(shifted(root)); return count; }
     const int walk = ph.scale == skChord ? s.shift : 0;
     auto keyNote = [&](int i) {

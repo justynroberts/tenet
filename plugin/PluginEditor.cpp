@@ -93,7 +93,8 @@ void TenetEditor::build() {
     patterns = add<ui::PatternList>(proc);
     arpLatch = add<ui::Switch>(proc, pArpLatch, "Latch");
     arpMode = add<ui::Choice>(proc, pArpMode); arpRate = add<ui::Choice>(proc, pArpRate); arpStyle = add<ui::Choice>(proc, pArpStyle);
-    arpKey = add<ui::Choice>(proc, pPhraseKey); arpKey->setTooltip("For patterns written in a key: the key their fixed notes and scale steps are in");
+    arpKey = add<ui::Choice>(proc, pPhraseKey); arpKey->setTooltip("For patterns written in a key. Your chord: they follow the chord you hold. A note name: they stay in that key.");
+    arpReach = add<ui::Choice>(proc, pReach); arpReach->setTooltip("How far above your lowest note the pattern may climb. Higher notes drop by octaves, and nothing goes above C6 unless you play it.");
     keepPattern = add<ui::Switch>("Keep pattern", "On: choosing a sound never changes your pattern. Off: sounds bring their own pattern.");
     keepPattern->setToggleState(proc.keepPattern.load(), juce::dontSendNotification);
     keepPattern->onClick = [this] { proc.keepPattern.store(keepPattern->getToggleState()); content.repaint(); };
@@ -220,7 +221,8 @@ void TenetEditor::layout() {
     caption("Mode", {284, kPatY + 42, 56, 20}); arpMode->setBounds(344, kPatY + 42, 136, 20);
     caption("Rate", {284, kPatY + 70, 56, 20}); arpRate->setBounds(344, kPatY + 70, 136, 20);
     caption("Key", {284, kPatY + 98, 56, 20}); arpKey->setBounds(344, kPatY + 98, 136, 20);
-    arpLatch->setBounds(284, kPatY + 126, 80, 20);
+    caption("Range", {284, kPatY + 126, 56, 20}); arpReach->setBounds(344, kPatY + 126, 136, 20);
+    arpLatch->setBounds(284, kPatY + 154, 80, 20);
     caption("Feel", {512, kPatY + 10, 80, 20}, true);
     rows({arpK[0], arpK[1], arpK[3], arpK[2], arpK[4]}, 512, kPatY + 44, 256, 24);
     caption("Write a new one", {800, kPatY + 10, 160, 20}, true);
@@ -340,7 +342,7 @@ void TenetEditor::showPatternMenu() {
 void TenetEditor::showTableMenu(int o) {
     juce::PopupMenu menu; menu.setLookAndFeel(&look);
     const int now = proc.tableIsUser(o) ? -1 : (int) proc.raw(oscParam(o, oTable))->load();
-    for (const char* grp : {"Drawn", "Instruments", "Digital", "Analogue"}) {
+    for (const char* grp : {"Drawn", "Instruments", "Recorded", "Digital", "Shaped", "Analogue"}) {
         juce::PopupMenu sub; bool here = false;
         for (int i = 0; i < (int) tableNames().size(); ++i)
             if (juce::String(tableGroup(i)) == grp) { sub.addItem(1 + i, tableNames()[(size_t) i], true, i == now); here = here || i == now; }

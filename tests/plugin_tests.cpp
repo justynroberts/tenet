@@ -120,6 +120,22 @@ int main(int argc, char** argv) {
         p.setParam(pArpGate, 0.31f); CHECK(p.patternIndex() == -1, "an edited sequence still carries its name");
         p.loadPattern(findPattern("Roller")); CHECK(p.phrase() == nullptr && p.patternName() == "Roller", "a grid pattern left the sequence on");
     }
+    std::printf("range: new projects are limited, saved patterns keep their notes\n");
+    {
+        auto without = [](TenetProcessor& p) { // the state as 0.7 wrote it
+            juce::MemoryBlock mb; p.getStateInformation(mb);
+            auto xml = juce::AudioProcessor::getXmlFromBinary(mb.getData(), (int) mb.getSize());
+            for (auto* e = xml->getFirstChildElement(); e != nullptr; e = e->getNextElement()) if (e->getStringAttribute("id") == "arpReach") { xml->removeChildElement(e, true); break; }
+            juce::MemoryBlock out; juce::AudioProcessor::copyXmlToBinary(*xml, out); return out;
+        };
+        TenetProcessor p; CHECK((int) p.raw(pReach)->load() == 2 && (int) p.raw(pPhraseKey)->load() == kKeyFromChord, "a new Tenet starts without a limit");
+        { const auto m = without(p); TenetProcessor q; q.setStateInformation(m.getData(), (int) m.getSize()); CHECK((int) q.raw(pReach)->load() == 2, "an old project without a pattern lost the limit"); }
+        p.loadPattern(findPattern("Music Box"));
+        { const auto m = without(p); TenetProcessor q; q.setStateInformation(m.getData(), (int) m.getSize()); CHECK((int) q.raw(pReach)->load() == 0, "an old project's pattern would play different notes"); }
+        p.setParam(pReach, 3); p.loadPattern(findPattern("Roller")); CHECK((int) p.raw(pReach)->load() == 3 && p.patternName() == "Roller", "a pattern changed the range");
+        p.setCurrentProgram(33); CHECK((int) p.raw(pReach)->load() == 3, "a sound changed the range");
+        juce::MemoryBlock mb; p.getStateInformation(mb); TenetProcessor q; q.setStateInformation(mb.getData(), (int) mb.getSize()); CHECK((int) q.raw(pReach)->load() == 3, "range lost in the state");
+    }
     if (juce::SystemStats::getEnvironmentVariable("TENET_FULLSCREEN", "") == "1") { // covers the screen for a moment, so only on request
         std::printf("full screen: goes there and back\n");
         TenetProcessor p; p.setCurrentProgram(33);

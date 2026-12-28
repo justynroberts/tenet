@@ -286,6 +286,16 @@ private:
     // rise: the whole figure climbs one chord tone per bar, then starts again
     int riseLift() const { const int bars = (int) params[pArpRise]; return bars > 0 ? (int) (((long long) std::floor(arpPos / 4.0) % bars + bars) % bars) : 0; }
 
+    // The highest note the pattern may play over the held keys. A sound that plays an octave above its keys gets that much less room.
+    int arpTop(int octaves = 1) const {
+        int lowest = 127, highest = 0, up = 3;
+        for (int i = 0; i < heldCount; ++i) { lowest = std::min(lowest, held[i].note); highest = std::max(highest, held[i].note); }
+        for (int o = 0; o < 2; ++o) if (params[oscParam(o, oOn)] > 0.5f && params[oscParam(o, oLevel)] > 0.01f) up = std::min(up, (int) params[oscParam(o, oOct)]);
+        const int span = reachSemitones((int) params[pReach]);
+        if (span > 0 && octaves > 1) return std::max(highest, lowest + std::max(span, 12 * octaves)); // more octaves were asked for
+        return patternTop(lowest, highest, span, up == 3 ? 0 : std::max(0, up));
+    }
+
     // Plays step `from` of a fixed sequence; `step` is where the pattern is, for the display.
     void phraseTrigger(const Phrase& ph, int step, int from, long long k) {
         const PhraseStep& s = ph.steps[(size_t) from];
@@ -296,7 +306,7 @@ private:
         float amount = (float) s.velocity;
         if (ph.humanise > 0) { Rng r; r.s = ((uint32_t) k + 1u) * 2654435761u | 1u; r.next(); r.next(); amount += r.bi() * (float) ph.humanise; } // the same every time the song plays
         const float vel = std::clamp(base / (float) heldCount * 0.78f * amount / 96.0f, 0.01f, 1.0f); // 96 is as loud as a plain grid step
-        const int n = phraseNotes(ph, s, low, played, heldCount, (int) params[pPhraseKey], riseLift(), out, kHeld);
+        const int n = phraseNotes(ph, s, low, played, heldCount, (int) params[pPhraseKey], riseLift(), out, kHeld, arpTop());
         for (int i = 0; i < n; ++i) sound(step, out[i], vel);
     }
 
@@ -314,9 +324,9 @@ private:
         std::sort(sorted, sorted + n, [](const Held& a, const Held& b) { return a.note < b.note; });
         float base = 0; for (int i = 0; i < n; ++i) base += held[i].velocity; base /= (float) n;
         const float vel = accent ? std::min(1.0f, base * 1.25f) : base * 0.78f;
-        const int lift = riseLift();
+        const int lift = riseLift(), top = arpTop(mode < amChord ? oct : 1);
         auto ladder = [&](const Held* src, int r) { return src[r % n].note + 12 * (r / n); };
-        auto play = [&](int note) { sound(step, std::clamp(note, 0, 127), vel); };
+        auto play = [&](int note) { sound(step, std::clamp(foldUnder(note, top), 0, 127), vel); };
         switch (mode) {
             case amChord: for (int i = 0; i < n; ++i) play(sorted[i].note); break;
             case amPattern: play(ladder(sorted, rung - 1 + lift)); break;
