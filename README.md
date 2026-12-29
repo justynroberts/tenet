@@ -1,6 +1,6 @@
 # Tenet
 
-A three-oscillator wavetable synth with a built-in pattern generator, made for trance leads, plucks, basses and pads. VST3 and AU on macOS. A Fintonlabs project.
+A three-oscillator wavetable synth with a built-in pattern generator, made for modern electronic music: leads, plucks, basses and pads. VST3 and AU on macOS. A Fintonlabs project.
 
 ![Tenet, night theme](docs/tenet-night.png)
 
