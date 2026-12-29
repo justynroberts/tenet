@@ -1,8 +1,21 @@
 # Tenet
 
-A three-oscillator wavetable synth with a built-in pattern generator, made for modern electronic music: leads, plucks, basses and pads. VST3 and AU on macOS. A Fintonlabs project.
+A three-oscillator wavetable synth with a built-in pattern generator, made for modern electronic music: leads, plucks, basses and pads. VST3, AU, CLAP and a standalone app on macOS; VST3 and CLAP on Windows. A Fintonlabs project.
 
 ![Tenet, night theme](docs/tenet-night.png)
+
+## Quick start
+
+1. Install it with [Audio by Fintonlabs](https://github.com/justynroberts/audio-by-fintonlabs/releases/latest) (Mac and Windows), or take the disk image from this repo's releases. Then quit and reopen your music software so it sees the plug-in.
+2. Add Tenet to a MIDI or instrument track and open its window.
+3. Click the sound name in the header to open the list and pick `Skyline Saws` from Lead. The arrows beside the name step through the sounds one at a time.
+4. Play a few notes. Under Filter, Cutoff makes the sound darker or brighter and Resonance adds an edge. Dragging on the filter picture sets both at once.
+5. Each oscillator has a Position row that moves through its wavetable, and dragging across the wavetable picture does the same. Unison and Detune make it thicker.
+6. For a pattern, switch On in the Pattern half of the header and hold a chord. It plays only while keys are held, unless Latch is on.
+7. Open the Pattern page and click a name in the list, `Roller` for one, or choose a Style and press New pattern. With Keep pattern on, choosing another sound leaves the pattern as it is.
+8. Master, under Output, sets the level. To keep a sound, press the Save sound icon beside its name; it then appears under User in the list.
+
+The rest of this page covers every control in detail.
 
 ## What is in v0.9
 
@@ -122,6 +135,7 @@ Click the folder icon next to an oscillator's table name and pick a WAV. Tenet r
 
 ## Licences
 
+- Tenet's own code is under the MIT licence (`LICENSE`).
 - JUCE is used under its AGPLv3 or commercial terms. Check which applies before distributing binaries.
 - Sometype Mono is under the SIL Open Font Licence (`assets/OFL-SometypeMono.txt`).
 - 41 sampled wavetables are built from [Adventure Kid Waveforms](https://github.com/KristofferKarlAxelEkstrand/AKWF-FREE) by Kristoffer Ekstrand, CC0 1.0 (public domain).
