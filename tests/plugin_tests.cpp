@@ -450,8 +450,13 @@ int main(int argc, char** argv) {
             const int made = p.displayTable(0)->numFrames; juce::MemoryBlock mb; p.getStateInformation(mb); TenetProcessor q; q.setStateInformation(mb.getData(), (int) mb.getSize());
             CHECK(q.tableIsUser(0) && q.displayTable(0)->numFrames == made, "the table made from a recording did not come back with the project"); { const auto ra = render(p, 40); CHECK(ra == render(q, 40), "and does not sound the same"); float pk = 0; for (float x : ra) pk = std::max(pk, std::abs(x)); CHECK(pk > 0.01f, "and is silent"); }
             { // AIFF, which only the system's reader knows
-                const juce::File aif = dir.getChildFile("flute.aiff"); juce::AiffAudioFormat fmt; juce::AudioBuffer<float> buf(1, (int) note.size()); buf.copyFrom(0, 0, note.data(), (int) note.size());
-                { std::unique_ptr<juce::OutputStream> to = std::make_unique<juce::FileOutputStream>(aif); auto w = fmt.createWriterFor(to, juce::AudioFormatWriterOptions().withSampleRate(48000).withNumChannels(1).withBitsPerSample(16)); CHECK(w != nullptr, "could not write the test AIFF"); if (w) w->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples()); }
+                const juce::File aif = dir.getChildFile("flute.aiff"); juce::MemoryOutputStream aiff; const int frames = (int) note.size(); // written by hand: 16 bit, mono, 48 kHz
+                aiff.write("FORM", 4); aiff.writeIntBigEndian(4 + 8 + 18 + 8 + 8 + frames * 2); aiff.write("AIFF", 4);
+                aiff.write("COMM", 4); aiff.writeIntBigEndian(18); aiff.writeShortBigEndian(1); aiff.writeIntBigEndian(frames); aiff.writeShortBigEndian(16);
+                { const unsigned char rate[10] = {0x40, 0x0E, 0xBB, 0x80, 0, 0, 0, 0, 0, 0}; aiff.write(rate, 10); } // 48000 as an 80-bit number
+                aiff.write("SSND", 4); aiff.writeIntBigEndian(8 + frames * 2); aiff.writeIntBigEndian(0); aiff.writeIntBigEndian(0);
+                for (float x : note) aiff.writeShortBigEndian((short) std::lround(x * 32767.0f));
+                CHECK(aif.replaceWithData(aiff.getData(), aiff.getDataSize()), "could not write the test AIFF");
                 err = p.importWavetable(1, aif); CHECK(err.isEmpty() && p.tableIsUser(1) && p.lastImport.fromAudio && std::abs(p.lastImport.hz - 196) < 1.5f, "the AIFF did not come in: %s", err.toRawUTF8());
             }
             const juce::File junk = dir.getChildFile("notes.wav"); junk.replaceWithText("this is not sound"); const juce::String before = p.tableName(2); err = p.importWavetable(2, junk);
