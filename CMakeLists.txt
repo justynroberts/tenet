@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Tenet VERSION 0.9.0 LANGUAGES C CXX)
+project(Tenet VERSION 0.12.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,7 +59,7 @@ clap_juce_extensions_plugin(TARGET Tenet CLAP_ID "com.fintonlabs.tenet" CLAP_FEA
 juce_add_binary_data(TenetAssets SOURCES
     assets/SometypeMono-Regular.ttf assets/SometypeMono-Medium.ttf assets/SometypeMono-Bold.ttf
     assets/arrowleft.svg assets/arrowright.svg assets/arrowdown.svg assets/folder.svg assets/save.svg assets/shuffle.svg
-    assets/logo.svg assets/fullscreen.svg)
+    assets/logo.svg assets/fullscreen.svg assets/edit.svg)
 set_target_properties(TenetAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_sources(Tenet PRIVATE plugin/PluginProcessor.cpp plugin/PluginEditor.cpp)

@@ -96,8 +96,21 @@ inline void focusRing(juce::Graphics& g, const juce::Component& c, juce::Rectang
     if (c.hasKeyboardFocus(false)) { g.setColour(Look::of(c).pal.mod); g.drawRect(r, 1.5f); }
 }
 
+// Picks up a modulation source: what is dragged is its number in the matrix, shown by name under the pointer.
+inline void dragSource(juce::Component& from, int src, const juce::MouseEvent& e) {
+    auto* box = juce::DragAndDropContainer::findParentDragContainerFor(&from);
+    if (box == nullptr || box->isDragAndDropActive() || e.getDistanceFromDragStart() < 5) return;
+    const auto& lk = Look::of(from); const juce::String name(tenet::modSourceNames()[(size_t) src]);
+    const int w = 16 + (int) std::ceil(juce::GlyphArrangement::getStringWidth(lk.font(11.5f, 1), name)), h = 20;
+    juce::Image img(juce::Image::ARGB, w * 2, h * 2, true);
+    { juce::Graphics g(img); g.addTransform(juce::AffineTransform::scale(2.0f)); g.fillAll(lk.pal.mod); g.setColour(lk.pal.bg); g.setFont(lk.font(11.5f, 1)); g.drawText(name, 0, 0, w, h, juce::Justification::centred, false); }
+    const juce::Point<int> offset(-10, 6); // beside the pointer, so the row under it can be read
+    box->startDragging(juce::var(src), &from, juce::ScaledImage(img, 2.0), false, &offset, &e.source);
+}
+
 // One parameter as a ledger row: label, a bar, and the value in figures. Drag anywhere on the row.
-class Bar : public juce::Slider {
+// A row the matrix can reach takes a source dropped on it. Alt-drag sets how far its newest routing goes; right-click lists them.
+class Bar : public juce::Slider, public juce::DragAndDropTarget {
 public:
     Bar(TenetProcessor& p, int paramId, juce::String labelText, Role r = Role::Text, int dest = 0, int labelWidth = 66, int valueWidth = 52)
         : proc(p), id(paramId), label(std::move(labelText)), role(r), modDest(dest), labelW(labelWidth), valueW(valueWidth) {
@@ -112,7 +125,39 @@ public:
         const auto& d = tenet::paramDef(paramId);
         bipolar = d.min < 0 && d.max > 0;
     }
+    int source = 0;                              // for a macro: dragging its name picks it up as a source
+    std::function<void(int src, int dst)> onDrop; // the window adds the routing, and says so when the matrix is full
+    int destination() const { return modDest; }
+    bool accepts(int src) const { return tenet::canRoute(src, modDest); }
+    // Shows which rows would take the source being dragged; 0 when nothing is.
+    void setOffer(int src) { if (src != offer) { offer = src; if (src == 0) over = false; repaint(); } }
+    bool isInterestedInDragSource(const SourceDetails& d) override { return d.description.isInt() && accepts((int) d.description); }
+    void itemDragEnter(const SourceDetails&) override { over = true; repaint(); }
+    void itemDragExit(const SourceDetails&) override { over = false; repaint(); }
+    void itemDropped(const SourceDetails& d) override { over = false; repaint(); if (onDrop) onDrop((int) d.description, modDest); }
+
+    void mouseDown(const juce::MouseEvent& e) override {
+        drag = Drag::Value;
+        if (modDest > 0 && e.mods.isPopupMenu()) { drag = Drag::None; showRoutes(); return; }
+        if (source > 0 && e.x < labelW) { drag = Drag::Source; return; }
+        if (modDest > 0 && e.mods.isAltDown()) if (const int s = proc.findRoute(tenet::msNone, modDest); s >= 0) {
+            drag = Drag::Amount; slot = s; amountFrom = proc.raw(tenet::slotParam(s, tenet::sAmt))->load();
+            proc.param(tenet::slotParam(s, tenet::sAmt))->beginChangeGesture(); repaint(); return;
+        }
+        juce::Slider::mouseDown(e);
+    }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        if (drag == Drag::Source) dragSource(*this, source, e);
+        else if (drag == Drag::Amount) { auto* p = proc.param(tenet::slotParam(slot, tenet::sAmt)); p->setValueNotifyingHost(p->convertTo0to1(juce::jlimit(-1.0f, 1.0f, amountFrom + (float) e.getDistanceFromDragStartX() / 220.0f))); repaint(); }
+        else if (drag == Drag::Value) juce::Slider::mouseDrag(e);
+    }
+    void mouseUp(const juce::MouseEvent& e) override {
+        if (drag == Drag::Amount) { proc.param(tenet::slotParam(slot, tenet::sAmt))->endChangeGesture(); repaint(); }
+        else if (drag == Drag::Value) juce::Slider::mouseUp(e);
+        drag = Drag::None;
+    }
     void mouseEnter(const juce::MouseEvent& e) override { juce::Slider::mouseEnter(e); repaint(); }
+    void mouseMove(const juce::MouseEvent& e) override { juce::Slider::mouseMove(e); if (source > 0) setMouseCursor(e.x < labelW ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor); }
     void mouseExit(const juce::MouseEvent& e) override { juce::Slider::mouseExit(e); repaint(); }
     void focusGained(FocusChangeType) override { repaint(); }
     void focusLost(FocusChangeType) override { repaint(); }
@@ -121,10 +166,13 @@ public:
         const auto& lk = Look::of(*this); const auto& pal = lk.pal;
         const float w = (float) getWidth(), h = (float) getHeight();
         const bool on = isEnabled(), hot = isMouseOverOrDragging() || hasKeyboardFocus(false);
+        if (offer > 0 && accepts(offer)) { g.setColour(over ? pal.mod.withAlpha(0.35f) : pal.raised); g.fillRect(getLocalBounds()); }
         g.setFont(lk.font(11.5f, 0)); g.setColour((hot ? pal.text : pal.muted).withAlpha(on ? 1.0f : 0.45f));
         g.drawText(label, 0, 0, labelW, getHeight(), juce::Justification::centredLeft, false);
         g.setFont(lk.font(11.5f, 1)); g.setColour(pal.text.withAlpha(on ? 1.0f : 0.45f));
-        g.drawText(proc.param(id)->getCurrentValueAsText(), getWidth() - valueW, 0, valueW, getHeight(), juce::Justification::centredRight, false);
+        const bool amount = drag == Drag::Amount; // while it is being set, the figure is the routing's
+        if (amount) g.setColour(pal.mod);
+        g.drawText(amount ? juce::String(juce::roundToInt(100.0f * proc.raw(tenet::slotParam(slot, tenet::sAmt))->load())) + " %" : proc.param(id)->getCurrentValueAsText(), getWidth() - valueW, 0, valueW, getHeight(), juce::Justification::centredRight, false);
         const float x0 = (float) labelW, x1 = w - (float) valueW - 6.0f, bw = juce::jmax(4.0f, x1 - x0), cy = h * 0.5f;
         const float v = (float) valueToProportionOfLength(getValue());
         g.setColour(pal.line); g.fillRect(x0, cy + 3.0f, bw, 1.0f);
@@ -151,6 +199,23 @@ public:
     }
 
 private:
+    enum class Drag { None, Value, Source, Amount };
+    void showRoutes() {
+        juce::PopupMenu menu, add; menu.setLookAndFeel(&getLookAndFeel());
+        for (int s = 0; s < tenet::kNumSlots; ++s) {
+            const int src = (int) proc.raw(tenet::slotParam(s, tenet::sSrc))->load();
+            if (src != tenet::msNone && (int) proc.raw(tenet::slotParam(s, tenet::sDst))->load() == modDest)
+                menu.addItem(100 + s, "Remove " + juce::String(tenet::modSourceNames()[(size_t) src]) + " (" + juce::String(juce::roundToInt(100.0f * proc.raw(tenet::slotParam(s, tenet::sAmt))->load())) + " %)");
+        }
+        for (int src = 1; src < tenet::kNumModSources; ++src) if (accepts(src)) add.addItem(src, tenet::modSourceNames()[(size_t) src], proc.findRoute(src, modDest) < 0);
+        menu.addSubMenu("Modulate with", add);
+        juce::Component::SafePointer<Bar> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safe](int r) {
+            if (safe == nullptr || r <= 0) return;
+            if (r >= 100) safe->proc.removeRoute(r - 100); else if (safe->onDrop) safe->onDrop(r, safe->modDest);
+        });
+    }
+    Drag drag = Drag::None; int slot = 0, offer = 0; float amountFrom = 0; bool over = false;
     TenetProcessor& proc; int id; juce::String label; Role role; int modDest, labelW, valueW; bool bipolar = false;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
 };
@@ -253,14 +318,16 @@ private:
 };
 
 // A row of words, the current one underlined. Used for tabs and for the theme choice.
-class Tabs : public juce::Component {
+class Tabs : public juce::Component, public juce::SettableTooltipClient {
 public:
     std::function<void(int)> onChange;
     Tabs(juce::StringArray names, const juce::String& title) : items(std::move(names)) { setTitle(title); setWantsKeyboardFocus(true); }
     int current() const { return index; }
+    int firstSource = 0; // when set, the tabs are modulation sources numbered from here, and can be dragged onto a row
     int labelWidth = 0; // when set, only this much of each tab is the word; the rest is left to other controls
     bool hitTest(int x, int) override { return labelWidth == 0 || x % juce::jmax(1, getWidth() / items.size()) < labelWidth; }
     void setCurrent(int i, bool notify) { i = juce::jlimit(0, items.size() - 1, i); if (i == index) return; index = i; repaint(); if (notify && onChange) onChange(index); }
+    void setNone() { if (index != -1) { index = -1; repaint(); } } // nothing marked, so any tab is a change
     void paint(juce::Graphics& g) override {
         const auto& lk = Look::of(*this); const auto& pal = lk.pal;
         const float w = (float) getWidth() / (float) items.size();
@@ -276,6 +343,7 @@ public:
     // Underlines a tab you are not looking at, to show that what is behind it is switched on.
     void setMarks(juce::Array<juce::Colour> m) { if (m != marks) { marks = std::move(m); repaint(); } }
     void mouseDown(const juce::MouseEvent& e) override { setCurrent((int) ((float) e.x / ((float) getWidth() / (float) items.size())), true); }
+    void mouseDrag(const juce::MouseEvent& e) override { if (firstSource > 0) dragSource(*this, firstSource + index, e); }
     bool keyPressed(const juce::KeyPress& k) override {
         if (k == juce::KeyPress::leftKey) { setCurrent(index - 1, true); return true; }
         if (k == juce::KeyPress::rightKey) { setCurrent(index + 1, true); return true; }

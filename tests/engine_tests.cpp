@@ -1,9 +1,16 @@
 // Engine acceptance tests. Plain C++, no host needed: build and run.
 #include "../core/Engine.h"
 #include "../core/Patterns.h"
+#include "../core/Presets.h"
+#include "../core/TableEdit.h"
 #include <cstdlib>
 #include <iterator>
 #include <cstdio>
+#include <chrono>
+#include <limits>
+#include <thread>
+#include <atomic>
+#include <array>
 #include <functional>
 #include <memory>
 using namespace tenet;
@@ -115,7 +122,7 @@ static void testMipBoundaries() {
 
 static void testFilter() {
     std::printf("filter: full-resonance sweeps, every type\n");
-    for (int type = 0; type < 7; ++type) {
+    for (int type = 0; type < kNumFilterTypes; ++type) {
         Rig g; g.e.params[pFltOn] = 1; g.e.params[pFltType] = (float) type; g.e.params[pFltRes] = 1; g.e.params[pFltDrive] = 0;
         g.e.params[oscParam(0, oPos)] = 2.0f / 3.0f; g.e.params[oscParam(0, oUni)] = 4;
         for (int n : {36, 48, 55, 64}) g.e.noteOn(n, 1.0f);
@@ -500,10 +507,434 @@ static void testPhrases() {
     }
 }
 
+// ---- added in 0.10 ----
+static double toDb(double x) { return 20 * std::log10(x + 1e-12); }
+static void testDrawnFilters() {
+    std::printf("filters: the curve in the window is what the sound gets\n");
+    const size_t N = 65536; const float fs = 96000;
+    for (int type : {ftLadder, ftVowel, ftPhaser, ftPeak}) for (float cut : {0.35f, 0.6f, 0.8f}) for (float res : {0.0f, 0.5f, 0.9f}) {
+        const float fc = paramDef(pFltCutoff).fromNorm(cut), g = std::tan(kPi * fc / fs), k = extraAmount(type, res); float vg[3];
+        const Vowel v = vowelAt(cut); for (int n = 0; n < 3; ++n) vg[n] = std::tan(kPi * v.hz[n] / fs);
+        const ExtraFilter::Coefs q(type, g, k, vg); ExtraFilter x; std::vector<std::complex<double>> a(N); const float in = 1e-3f;
+        for (size_t i = 0; i < N; ++i) { const float s = i == 0 ? in : 0.0f; a[i] = (type == ftLadder ? x.ladder(s, q) : type == ftVowel ? x.vowel(s, q) : type == ftPhaser ? x.phaser(s, q) : x.peak(s, q)) / in; }
+        fft(a, false); double worst = 0, at = 0;
+        for (double f = 40; f < 6000; f *= 1.07) { const size_t b = (size_t) std::lround(f / fs * N); const double fb = (double) b * fs / N, want = filterMagnitude(type, (float) fb, fc, cut, res), got = toDb(std::abs(a[b])); if (want > -40 && std::abs(want - got) > worst) { worst = std::abs(want - got); at = fb; } }
+        CHECK(worst < 2.5, "%s cutoff %.0f res %.1f is %.1f dB off at %.0f Hz", filterTypeNames()[(size_t) type].c_str(), fc, res, worst, at);
+    }
+    for (float res : {0.0f, 0.6f, 1.0f}) { float lo = 99, hi = -99; for (float f = 60; f < 12000; f *= 1.002f) { const float d = filterMagnitude(ftPhaser, f, 700, 0.5f, res); lo = std::min(lo, d); hi = std::max(hi, d); } CHECK(lo < -20 && hi > -1, "phaser at resonance %.1f only runs from %.0f to %.0f dB", res, lo, hi); }
+    { // the comb rings at the cutoff, in tune
+        Rig g; g.e.params[oscParam(0, oOn)] = 0; g.e.params[pNoiseOn] = 1; g.e.params[pNoiseColor] = 0.5f; g.e.params[pFltOn] = 1; g.e.params[pFltType] = ftComb; g.e.params[pFltCutoff] = 440; g.e.params[pFltRes] = 0.95f;
+        g.e.noteOn(60, 1); g.render(3.0); const size_t n = 65536; const auto m = spectrum(g.l.data() + g.l.size() - n, n);
+        size_t best = 0; for (size_t i = 200; i < 900; ++i) if (m[i] > m[best]) best = i;
+        const double hz = (double) best * SR / (double) n; std::printf("  comb set to 440 Hz rings at %.1f Hz\n", hz); CHECK(std::abs(hz - 440) < 4, "comb rings at %.1f Hz", hz);
+    }
+    for (double rate : {192000.0, 44100.0, 96000.0, 22050.0}) for (int type = 0; type < kNumFilterTypes; ++type) { // the same engine moved between sample rates, type changed under held notes
+        static Rig g; g.e.prepare(rate); g.e.params[pFltOn] = 1; g.e.params[pFltCutoff] = type % 2 ? 20.0f : 20000.0f; g.e.params[pFltRes] = 1; g.e.params[pFltDrive] = 0.5f; g.l.clear(); g.r.clear();
+        g.e.noteOn(40, 1); g.e.params[pFltType] = (float) type; g.render(0.05, 61); g.e.params[pFltType] = (float) ((type + 5) % kNumFilterTypes); g.e.params[pFltCutoff] = 700; g.render(0.05, 61);
+        CHECK(g.finite(20.0f), "filter %d at %.0f Hz", type, rate);
+    }
+}
+static void testBentEnvelope() {
+    std::printf("envelopes: hold and curve\n");
+    const float dt = 16.0f / (float) SR;
+    for (float c : {-1.0f, -0.5f, 0.3f, 1.0f}) for (float T : {0.05f, 0.5f, 2.0f}) {
+        Envelope e; e.gate(true); float t = 0, last = 0, half = 0; bool steady = true;
+        while (e.stage == Envelope::Attack && t < 9) { const float v = e.advance(dt, T, T, 0.4f, T, 0, c); steady = steady && v >= last - 1e-5f && v <= 1.0f; last = v; t += dt; if (t < T * 0.5f) half = v; }
+        CHECK(std::abs(t - T) < T * 0.03f + dt && steady, "curve %.1f attack %.2f took %.3f", c, T, t);
+        CHECK(c > 0 ? half > 0.6f : c < -0.6f ? half < 0.2f : true, "curve %.1f is at %.2f halfway up", c, half);
+        t = 0; steady = true; while (e.stage == Envelope::Decay && t < 9) { const float v = e.advance(dt, T, T, 0.4f, T, 0, c); steady = steady && v <= last + 1e-5f && v >= 0.4f - 1e-5f; last = v; t += dt; }
+        CHECK(std::abs(t - T) < T * 0.03f + dt && steady, "curve %.1f decay %.2f took %.3f", c, T, t);
+        e.gate(false); t = 0; steady = true; while (e.active() && t < 9) { const float v = e.advance(dt, T, T, 0.4f, T, 0, c); steady = steady && v <= last + 1e-5f && v >= 0; last = v; t += dt; }
+        CHECK(std::abs(t - T) < T * 0.03f + dt && steady, "curve %.1f release %.2f took %.3f", c, T, t);
+    }
+    Envelope e; e.gate(true); float t = 0; while (e.advance(dt, 0.01f, 0.1f, 0, 0.1f, 0.25f) >= 0.0f && e.stage != Envelope::Decay && t < 2) t += dt;
+    CHECK(std::abs(t - 0.26f) < 0.005f, "hold of 0.25 s after 0.01 s ended at %.3f", t);
+    for (float c : {-1.0f, 0.0f, 1.0f}) { Envelope r; r.gate(true); float was = 0, jump = 0; Rng rng; for (int i = 0; i < 60000; ++i) { if (rng.uni() < 0.01f) r.gate(rng.uni() < 0.5f); const float v = r.advance(dt, 0.05f, 0.2f, 0.5f, 0.3f, 0.02f, c); jump = std::max(jump, std::abs(v - was)); was = v; } CHECK(jump < 0.06f && std::isfinite(was), "curve %.0f jumps by %.3f when keys are played again", c, jump); }
+}
+static void testDrawnLfo() {
+    std::printf("LFOs: drawn shapes and once\n");
+    float p[kLfoPoints]; for (int i = 0; i < kLfoPoints; ++i) p[i] = hashBipolar((uint32_t) i + 5);
+    for (int s : {lsDrawStep, lsDrawLine, lsDrawCurve}) {
+        for (int i = 0; i < kLfoPoints; ++i) CHECK(std::abs(lfoShape(s, 3.0 + (i + 1e-6) / 16.0, 0, p) - p[i]) < 1e-3, "shape %d misses point %d", s, i);
+        float most = 0; for (int i = 0; i < 10000; ++i) most = std::max(most, std::abs(lfoShape(s, i / 10000.0, 0, p))); CHECK(most <= 1.0f, "shape %d reaches %.3f", s, most);
+    }
+    CHECK(std::abs(lfoShape(lsDrawLine, 15.5 / 16, 0, p) - 0.5f * (p[15] + p[0])) < 1e-4, "the last line does not lead back to the first point");
+    auto cut = [&](bool once) { Rig g; g.e.params[lfoParam(0, lShape)] = lsDrawLine; g.e.params[lfoParam(0, lRate)] = 4; g.e.params[lfoOnceParam(0)] = once; for (int i = 0; i < kLfoPoints; ++i) g.e.params[lfoPointParam(0, i)] = (float) i / 7.5f - 1.0f;
+        g.e.params[slotParam(0, sSrc)] = msLfo1; g.e.params[slotParam(0, sDst)] = mdAPos; g.e.params[slotParam(0, sAmt)] = 0.5f; g.e.noteOn(60, 1); float lo = 9, hi = -9; g.render(0.3, 64); for (int i = 0; i < 100; ++i) { g.render(0.005, 64); lo = std::min(lo, g.e.dispPos[0].load()); hi = std::max(hi, g.e.dispPos[0].load()); } return std::make_pair(lo, hi); };
+    const auto one = cut(true), round = cut(false); CHECK(one.first > 0.999f, "a one-shot LFO moved on after its end: %.3f", one.first); CHECK(round.first < 0.1f && round.second > 0.9f, "a drawn LFO does not repeat (%.2f to %.2f)", round.first, round.second);
+}
+static void testNewWarps() {
+    std::printf("warps: range, starting point and brightness\n");
+    for (int m = wBendOut; m <= wSoftSync; ++m) {
+        bool ok = true; float off = 0;
+        for (int i = 0; i <= 1000; ++i) for (float w : {0.0f, 0.01f, 0.3f, 0.7f, 1.0f}) { const float p = (float) i / 1000.0f, q = warpPhase(m, p, w); ok = ok && q >= 0 && q <= 1; if (same(w, 0) && i < 1000) off = std::max(off, std::abs(q - p)); }
+        CHECK(ok, "warp %d leaves the cycle", m); if (m != wMirror) CHECK(off < 1e-5f, "warp %d changes the wave at zero", m);
+        for (int note : {36, 84, 120}) { Rig g; g.e.params[oscParam(0, oPos)] = 0.667f; g.e.params[oscParam(0, oWarpMode)] = (float) m; g.e.params[oscParam(0, oWarp)] = 1; g.e.params[oscParam(0, oUni)] = 5; g.e.noteOn(note, 1); g.render(0.2); double e = 0; for (float x : g.l) e += x * x; CHECK(g.finite(4) && e > 1, "warp %d at note %d", m, note); }
+    }
+    for (int m = wBendOut; m <= wSoftSync; ++m) for (float w : {0.4f, 1.0f}) { Rig g; g.e.params[oscParam(0, oPos)] = 0.667f; g.e.params[oscParam(0, oWarpMode)] = (float) m; g.e.params[oscParam(0, oWarp)] = w; g.e.noteOn(57, 1); g.render(1.5); double sum = 0, e = 0; for (size_t i = 24000; i < g.l.size(); ++i) { sum += g.l[i]; e += g.l[i] * g.l[i]; } const double n = (double) g.l.size() - 24000; CHECK(std::abs(sum / n) < 0.02 * std::sqrt(e / n), "warp %d at %.1f sits %.3f off centre", m, w, sum / n); }
+    auto dirt = [](int m) { Rig g; g.e.params[oscParam(0, oPos)] = 0.667f; g.e.params[oscParam(0, oWarpMode)] = (float) m; g.e.params[oscParam(0, oWarp)] = 0.37f; g.e.noteOn(84, 1); g.render(2.0); const size_t n = 65536; const auto s = spectrum(g.l.data() + 20000, n);
+        const double f0 = midiToHz(84) * n / SR; double in = 0, out = 0; for (size_t i = 20; i < (size_t) (n * 0.4); ++i) { const double h = i / f0; (std::abs(h - std::round(h)) * f0 < 6 ? in : out) += s[i] * s[i]; } return 10 * std::log10(out / in); };
+    std::printf("  aliasing at C6, dB below the note: sync %.0f, bend %.0f", dirt(wSync), dirt(wBend)); for (int m = wBendOut; m <= wSoftSync; ++m) std::printf(", %s %.0f", warpModeNames(0)[(size_t) m].c_str(), dirt(m)); std::printf("\n");
+    CHECK(dirt(wSoftSync) < dirt(wSync), "soft sync is no cleaner than sync"); CHECK(dirt(wBendOut) < dirt(wBend) + 1 && dirt(wSkew) < dirt(wBend) + 1, "a smooth warp aliases more than Bend (%.0f)", dirt(wBend));
+}
+static void testNewEffects() {
+    std::printf("effects: distortion types, squash and tone\n");
+    auto rms = [](const std::vector<float>& v, size_t from) { double e = 0; for (size_t i = from; i < v.size(); ++i) e += v[i] * v[i]; return 10 * std::log10(e / (double) (v.size() - from) + 1e-20); };
+    double soft = 0;
+    for (int t = 0; t < (int) distTypeNames().size(); ++t) for (float d : {0.0f, 0.3f, 1.0f}) { Rig g; g.e.params[pDistOn] = 1; g.e.params[pDistType] = (float) t; g.e.params[pDistDrive] = d; g.e.params[oscParam(0, oPos)] = 0.667f; for (int n : {48, 55, 60}) g.e.noteOn(n, 0.8f); g.render(0.5); const double v = rms(g.l, 4800); if (t == 0) soft = d > 0.2f && d < 0.5f ? v : soft; if (d > 0.2f && d < 0.5f) std::printf("  %-5s at 30%% drive: %+.1f dB against Soft\n", distTypeNames()[(size_t) t].c_str(), v - soft); CHECK(g.finite(3) && v > -45, "distortion %d at %.1f: %.1f dB", t, d, v); }
+    auto tone = [&](float hz, float db, float amt, float lo, float hi) { Squash q; q.prepare(48000); Tone e; e.prepare(48000); std::vector<float> l(96000), r; const float a = dbToGain(db); for (size_t i = 0; i < l.size(); ++i) l[i] = a * std::sin(2 * kPi * std::fmod(hz * (float) i / 48000.0f, 1.0f)); r = l; const double was = rms(l, 48000); for (size_t i = 0; i < l.size(); i += 16) { q.process(&l[i], &r[i], 16, amt); e.process(&l[i], &r[i], 16, lo, hi); } return rms(l, 48000) - was; };
+    for (float hz : {30.0f, 120.0f, 500.0f, 2500.0f, 9000.0f}) CHECK(std::abs(tone(hz, -25, 1e-4f, 0, 0)) < 0.15, "the three bands do not add up at %.0f Hz: %.2f dB", hz, tone(hz, -25, 1e-4f, 0, 0));
+    for (float hz : {60.0f, 600.0f, 6000.0f}) CHECK(tone(hz, -6, 1, 0, 0) < -3 && tone(hz, -45, 1, 0, 0) > 8, "squash at %.0f Hz: loud %+.1f, quiet %+.1f dB", hz, tone(hz, -6, 1, 0, 0), tone(hz, -45, 1, 0, 0));
+    CHECK(tone(600, -110, 1, 0, 0) < 5, "squash lifts silence by %.1f dB", tone(600, -110, 1, 0, 0));
+    CHECK(tone(30, -20, 0, 12, 0) > 10.5 && tone(30, -20, 0, -12, 0) < -9 && std::abs(tone(12000, -20, 0, 12, 0)) < 0.5, "low tone"); CHECK(tone(16000, -20, 0, 0, 12) > 9 && std::abs(tone(100, -20, 0, 0, 12)) < 0.5, "high tone");
+    { Rig g; g.e.params[pSquash] = 1; for (int i = 0; i < 4; ++i) g.e.noteOn(48 + i * 5, 1); g.render(0.5); g.e.allNotesOff(); g.render(4); float tail = 0; for (size_t i = g.l.size() - 4800; i < g.l.size(); ++i) tail = std::max(tail, std::abs(g.l[i])); CHECK(tail < 1e-5f, "squash leaves %.1e after the note", tail); }
+}
+static void testFxOrder() {
+    std::printf("effect order\n");
+    std::vector<std::string> seen; for (int i = 0; i < 24; ++i) { const auto o = fxOrderAt(i); unsigned all = 0; for (int u : o) all |= 1u << u; CHECK(all == 15u && fxOrderIndex(o) == i, "order %d", i); seen.push_back(fxOrderNames()[(size_t) i]); }
+    std::sort(seen.begin(), seen.end()); CHECK(std::unique(seen.begin(), seen.end()) == seen.end(), "two orders are the same"); CHECK(fxOrderAt(0) == (FxOrder{fxChorus, fxSquash, fxDelay, fxReverb}), "the first order is not the old one");
+    auto rig = [](int order) { auto g = std::make_unique<Rig>(); for (int p : {pChOn, pDlOn, pRvOn}) g->e.params[p] = 1; g->e.params[pSquash] = 0.8f; g->e.params[pRvMix] = 0.5f; g->e.params[pFxOrder] = (float) order; g->e.noteOn(60, 1); return g; };
+    const auto first = rig(0), last = rig(23); first->render(1.0); last->render(1.0); CHECK(first->l != last->l, "the order makes no difference");
+    { // changing it under a held note: finite, no click, and it does take effect
+        auto g = rig(0); g->e.params[oscParam(0, oPos)] = 0; g->render(1.0, 64); auto step = [&](size_t from) { float s = 0; for (size_t i = from + 1; i < g->l.size(); ++i) s = std::max(s, std::abs(g->l[i] - g->l[i - 1])); return s; };
+        const float usual = step(24000); const size_t at = g->l.size(); for (int i = 0; i < 24; ++i) { g->e.params[pFxOrder] = (float) ((i * 7 + 3) % 24); g->render(0.03, 64); }
+        CHECK(g->finite(4) && step(at) < usual * 2.5f, "changing the order clicks: a step of %.3f against %.3f", step(at), usual); std::printf("  largest step while changing %.3f, before %.3f\n", step(at), usual);
+    }
+}
+static void testNoiseTypes() {
+    std::printf("noise types\n");
+    double white = 0;
+    for (int t = 0; t < (int) noiseTypeNames().size(); ++t) for (double rate : {48000.0, 96000.0}) for (int note : {36, 60, 96}) {
+        Rig g; g.e.prepare(rate); g.e.params[oscParam(0, oOn)] = 0; g.e.params[pNoiseOn] = 1; g.e.params[pNoiseLevel] = 0.7f; g.e.params[pNoiseColor] = 0.5f; g.e.params[pNoiseType] = (float) t; g.e.noteOn(note, 1); g.render(2.0);
+        double e = 0, sum = 0; for (float x : g.l) { e += x * x; sum += x; } const double n = (double) g.l.size(), db = 10 * std::log10(e / n + 1e-20); if (t == 0 && note == 60 && rate < 50000) white = db;
+        if (note == 60) std::printf("  %-8s at %.0f Hz %6.1f dB\n", noiseTypeNames()[(size_t) t].c_str(), rate, db);
+        CHECK(g.finite(3) && (t == ntWhite || std::abs(db - white) < 9), "noise %d at note %d: %.1f dB, white is %.1f", t, note, db, white); CHECK(std::abs(sum / n) < 0.15 * std::sqrt(e / n), "noise %d has an offset", t);
+    }
+}
+static void testExport() {
+    std::printf("export: a table written as WAV reads back the same\n");
+    for (int i : {0, 8, 40, 85}) { const auto bytes = encodeWavetable(*table(i)); WavData w; std::string err; CHECK(parseWav(bytes.data(), bytes.size(), w, err) && w.clmFrameSize == 2048, "table %d: %s", i, err.c_str()); std::vector<float> fr; const int n = framesFromSamples(w, fr); bool eq = n == table(i)->numFrames; for (int f = 0; eq && f < n; ++f) eq = std::equal(fr.begin() + f * 2048, fr.begin() + (f + 1) * 2048, table(i)->frame(0, f)); CHECK(eq, "table %d came back different", i);
+        const uint32_t riff = (uint32_t) bytes[4] | (uint32_t) bytes[5] << 8 | (uint32_t) bytes[6] << 16 | (uint32_t) bytes[7] << 24; CHECK(riff + 8 == bytes.size(), "RIFF size is wrong"); }
+}
+static void testMoreFilters() {
+    std::printf("filters: 6 dB, morphing, hollow comb, ring and reduce\n");
+    const size_t N = 65536; const float fs = 96000;
+    for (int type : {ftLp6, ftHp6, ftMorph12, ftMorph24}) for (float cut : {0.35f, 0.6f, 0.8f}) for (float res : {0.0f, 0.5f, 0.9f}) for (float morph : {0.0f, 0.25f, 0.5f, 0.8f, 1.0f}) {
+        if (!isMorph(type) && morph > 0) continue;
+        const float fc = paramDef(pFltCutoff).fromNorm(cut), g = std::tan(kPi * fc / fs), k = extraAmount(type, res);
+        const ExtraFilter::Coefs q(type, g, k, nullptr, nullptr, morph); ExtraFilter x; std::vector<std::complex<double>> a(N); const float in = 1e-3f;
+        for (size_t i = 0; i < N; ++i) { const float s = i == 0 ? in : 0.0f; a[i] = (type == ftLp6 ? x.lp6(s, q) : type == ftHp6 ? x.hp6(s, q) : type == ftMorph12 ? x.morph12(s, q) : x.morph24(s, q)) / in; }
+        fft(a, false); double worst = 0, at = 0;
+        for (double f = 40; f < 6000; f *= 1.07) { const size_t b = (size_t) std::lround(f / fs * N); const double fb = (double) b * fs / N, want = filterMagnitude(type, (float) fb, fc, cut, res, morph), got = toDb(std::abs(a[b])); if (want > -40 && std::abs(want - got) > worst) { worst = std::abs(want - got); at = fb; } }
+        CHECK(worst < 2.5, "%s cutoff %.0f res %.1f morph %.2f is %.1f dB off at %.0f Hz", filterTypeNames()[(size_t) type].c_str(), fc, res, morph, worst, at);
+    }
+    for (float f : {100.0f, 1000.0f, 8000.0f}) for (float res : {0.1f, 0.7f}) { // the ends and the middle of a morph are the plain filters
+        CHECK(std::abs(filterMagnitude(ftMorph12, f, 1000, 0.5f, res, 0.0f) - filterMagnitude(ftLp12, f, 1000, 0.5f, res)) < 0.01f, "morph at 0 is not the low pass at %.0f Hz", f);
+        CHECK(std::abs(filterMagnitude(ftMorph12, f, 1000, 0.5f, res, 0.5f) - filterMagnitude(ftBp12, f, 1000, 0.5f, res)) < 0.01f, "morph at half is not the band pass at %.0f Hz", f);
+        CHECK(std::abs(filterMagnitude(ftMorph24, f, 1000, 0.5f, res, 1.0f) - filterMagnitude(ftHp24, f, 1000, 0.5f, res)) < 0.01f, "morph 24 at 1 is not the high pass at %.0f Hz", f);
+    }
+    { // in the engine, Morph moves the weight from the bottom to the top, and a routing can move it
+        auto tilt = [](float morph, float routed) { Rig g; g.e.params[oscParam(0, oPos)] = 0.667f; g.e.params[pFltOn] = 1; g.e.params[pFltType] = ftMorph12; g.e.params[pFltCutoff] = 1000; g.e.params[pFltMorph] = morph;
+            if (routed != 0) { g.e.params[pMacroBase] = 1; g.e.params[slotParam(0, sSrc)] = msMacro1; g.e.params[slotParam(0, sDst)] = mdMorph; g.e.params[slotParam(0, sAmt)] = routed; }
+            g.e.noteOn(45, 1); g.render(1.5); const size_t n = 32768; const auto m = spectrum(g.l.data() + g.l.size() - n, n); double lo = 0, hi = 0;
+            for (size_t i = 20; i < n / 2; ++i) { const double hz = (double) i * SR / (double) n; (hz < 500 ? lo : hz > 3000 ? hi : lo) += hz < 500 || hz > 3000 ? m[i] * m[i] : 0.0; }
+            return toDb(std::sqrt(hi / (lo + 1e-30))); };
+        const double low = tilt(0, 0), high = tilt(1, 0), moved = tilt(0, 1); std::printf("  morph: highs against lows %.1f dB at 0, %.1f dB at 1, %.1f dB when a macro moves it\n", low, high, moved);
+        CHECK(high > low + 30, "morph does not move from low to high (%.1f to %.1f dB)", low, high); CHECK(std::abs(moved - high) < 1.0, "a routing to Filter morph gives %.1f dB, the knob %.1f", moved, high);
+    }
+    { // the hollow comb rings at the cutoff and its odd multiples, and is quiet at the even ones
+        Rig g; g.e.params[oscParam(0, oOn)] = 0; g.e.params[pNoiseOn] = 1; g.e.params[pNoiseColor] = 0.5f; g.e.params[pFltOn] = 1; g.e.params[pFltType] = ftCombNeg; g.e.params[pFltCutoff] = 440; g.e.params[pFltRes] = 0.95f;
+        g.e.noteOn(60, 1); g.render(3.0); const size_t n = 65536; const auto m = spectrum(g.l.data() + g.l.size() - n, n);
+        size_t best = 0; for (size_t i = 200; i < 900; ++i) if (m[i] > m[best]) best = i;
+        auto around = [&](double hz) { double s = 0; for (size_t i = (size_t) ((hz - 15) * n / SR); i < (size_t) ((hz + 15) * n / SR); ++i) s += m[i] * m[i]; return toDb(std::sqrt(s)); };
+        const double hz = (double) best * SR / (double) n, odd = around(1320), even = around(880); std::printf("  hollow comb set to 440 Hz rings at %.1f Hz; 1320 Hz is %.0f dB above 880 Hz\n", hz, odd - even);
+        CHECK(std::abs(hz - 440) < 4, "hollow comb rings at %.1f Hz", hz); CHECK(odd > even + 12, "hollow comb: odd multiple only %.1f dB above the even one", odd - even);
+        for (float f : {440.0f, 880.0f, 1320.0f}) CHECK((filterMagnitude(ftCombNeg, f, 440, 0.5f, 0.9f) > 0) == (f != 880.0f), "the drawn hollow comb is wrong at %.0f Hz", f);
+    }
+    { // ring: a steady sine that keeps its size and its pitch
+        const float inc = 1000.0f / 96000.0f; const ExtraFilter::Coefs q(ftRing, 0.1f, 1.0f, nullptr, nullptr, inc); ExtraFilter x; float lo = 9, hi = -9, last = 0; int ups = 0; const int n = 960000;
+        for (int i = 0; i < n; ++i) { const float y = x.ring(1.0f, q); if (i > n - 9600) { lo = std::min(lo, y); hi = std::max(hi, y); } if (last < 0 && y >= 0) ++ups; last = y; }
+        std::printf("  ring: after 10 s the sine runs %.4f to %.4f, %d cycles\n", lo, hi, ups); CHECK(std::abs(hi - 1) < 0.002f && std::abs(lo + 1) < 0.002f, "ring's sine drifted to %.4f..%.4f", lo, hi); CHECK(std::abs(ups - 10000) <= 2, "ring made %d cycles in 10 s at 1 kHz", ups);
+        const ExtraFilter::Coefs dry(ftRing, 0.1f, 0.0f, nullptr, nullptr, inc); ExtraFilter d; bool same1 = true; for (int i = 0; i < 100; ++i) same1 = same1 && d.ring(0.3f, dry) == 0.3f; CHECK(same1, "ring with resonance at 0 changes the sound");
+    }
+    { // reduce: a new value only every so often
+        const ExtraFilter::Coefs q(ftReduce, 0.1f, 0.0f, nullptr, nullptr, 0.125f); ExtraFilter x; int changes = 0; float last = -1;
+        for (int i = 0; i < 800; ++i) { const float y = x.reduce((float) i, q); if (y != last) { ++changes; last = y; } } CHECK(changes == 100, "reduce at an eighth of the rate changed %d times in 800 samples", changes);
+        ExtraFilter z; CHECK(z.reduce(0.7f, q) == 0.7f, "reduce is silent at the start of a note");
+    }
+    for (int type = ftLp6; type < kNumFilterTypes; ++type) { // each one passes sound, stays in bounds and is different from the filter being off
+        Rig g; g.e.params[oscParam(0, oPos)] = 0.667f; g.e.params[pFltOn] = 1; g.e.params[pFltType] = (float) type; g.e.params[pFltCutoff] = 900; g.e.params[pFltRes] = 0.6f; g.e.params[pFltMorph] = 0.5f; g.e.noteOn(48, 1); g.render(0.5);
+        Rig off; off.e.params[oscParam(0, oPos)] = 0.667f; off.e.noteOn(48, 1); off.render(0.5); double e = 0, d = 0; for (size_t i = 0; i < g.l.size(); ++i) { e += g.l[i] * g.l[i]; d += (g.l[i] - off.l[i]) * (g.l[i] - off.l[i]); }
+        CHECK(g.finite(4.0f) && e > 1e-3 && d > 1e-3, "%s: energy %.4f, difference from no filter %.4f", filterTypeNames()[(size_t) type].c_str(), e, d);
+    }
+    CHECK((int) filterTypeNames().size() == kNumFilterTypes, "%d filter names for %d types", (int) filterTypeNames().size(), (int) kNumFilterTypes);
+    CHECK((int) modDestNames().size() == kNumModDests, "%d destination names for %d destinations", (int) modDestNames().size(), (int) kNumModDests);
+}
+static void testFreeLfo() {
+    std::printf("LFOs: drawn points moved in time\n");
+    float p[kLfoPoints], grid[kLfoPoints], raw[kLfoPoints], t[kLfoPoints]; for (int i = 0; i < kLfoPoints; ++i) { p[i] = hashBipolar((uint32_t) i + 5); grid[i] = lfoGridTime(i); raw[i] = (float) (i * i) / 256.0f; }
+    CHECK(!lfoTimes(grid, t), "evenly spaced points count as moved");
+    for (int s : {lsDrawStep, lsDrawLine, lsDrawCurve}) { float worst = 0; for (int i = 0; i < 4000; ++i) worst = std::max(worst, std::abs(lfoShape(s, i / 4000.0, 0, p) - lfoShape(s, i / 4000.0, 0, p, grid))); CHECK(worst < 1e-4f, "shape %d differs by %.5f when its even spacing is spelled out", s, worst); }
+    CHECK(lfoTimes(raw, t), "moved points count as evenly spaced");
+    for (int s : {lsDrawStep, lsDrawLine, lsDrawCurve}) {
+        for (int i = 0; i < kLfoPoints; ++i) CHECK(std::abs(lfoShape(s, 2.0 + t[i] + 1e-6, 0, p, t) - p[i]) < 2e-3, "shape %d misses moved point %d", s, i);
+        float most = 0; for (int i = 0; i < 10000; ++i) most = std::max(most, std::abs(lfoShape(s, i / 10000.0, 0, p, t))); CHECK(most <= 1.0f, "shape %d reaches %.3f", s, most);
+    }
+    CHECK(std::abs(lfoShape(lsDrawLine, 0.5 * (t[9] + t[10]), 0, p, t) - 0.5f * (p[9] + p[10])) < 1e-4, "halfway between two moved points is not halfway between their levels");
+    CHECK(std::abs(lfoShape(lsDrawLine, 0.5 * (t[15] + 1.0), 0, p, t) - 0.5f * (p[15] + p[0])) < 1e-4, "the last moved line does not lead back to the first point");
+    CHECK(lfoShape(lsDrawStep, 0.5 * (t[9] + t[10]), 0, p, t) == p[9], "a moved step does not hold its level");
+    { float late[kLfoPoints], o[kLfoPoints]; for (int i = 0; i < kLfoPoints; ++i) late[i] = 0.25f + lfoGridTime(i) * 0.5f; lfoTimes(late, o); // nothing sits at the start: the stretch before the first point belongs to the last
+        CHECK(std::abs(lfoShape(lsDrawLine, 0.125, 0, p, o) - (p[15] + (p[0] - p[15]) * ((1.125f - o[15]) / (o[0] + 1.0f - o[15])))) < 1e-4, "before the first point is not on the way round from the last"); }
+    { float mess[kLfoPoints] = {0.5f, 0.2f, 0.9f, 0.1f, 2.0f, -1.0f, 0.95f, 0.3f, 0.3f, 0.3f, 0.99f, 0.5f, 1.0f, 1.0f, 0.0f, 0.7f}, o[kLfoPoints]; lfoTimes(mess, o); bool ordered = true; for (int i = 1; i < kLfoPoints; ++i) ordered = ordered && o[i] >= o[i - 1] && o[i] < 1.0f;
+        CHECK(ordered, "times out of order stay out of order"); bool ok = true; for (int s : {lsDrawStep, lsDrawLine, lsDrawCurve}) for (int i = 0; i < 5000; ++i) { const float y = lfoShape(s, i / 5000.0, 0, p, o); ok = ok && std::isfinite(y) && std::abs(y) <= 1.0f; } CHECK(ok, "points on top of each other give a value out of range"); }
+    CHECK(lfoOncePhase(lsDrawLine, 0.99, t) == (double) t[15] && lfoOncePhase(lsDrawLine, 0.99) == 15.0 / 16.0, "a one-shot does not stop at its last point");
+    auto swing = [&](bool moved) { Rig g; g.e.params[lfoParam(0, lShape)] = lsDrawStep; g.e.params[lfoParam(0, lRate)] = 2; for (int i = 0; i < kLfoPoints; ++i) { g.e.params[lfoPointParam(0, i)] = i < 8 ? -1.0f : 1.0f; if (moved) g.e.params[lfoTimeParam(0, i)] = i < 8 ? (float) i / 64.0f : 0.875f + (float) (i - 8) / 64.0f; }
+        g.e.params[slotParam(0, sSrc)] = msLfo1; g.e.params[slotParam(0, sDst)] = mdAPos; g.e.params[slotParam(0, sAmt)] = 0.5f; g.e.noteOn(60, 1); int low = 0; for (int i = 0; i < 400; ++i) { g.render(0.005, 64); low += g.e.dispPos[0].load() < 0.5f; } return low / 400.0; };
+    const double even = swing(false), late = swing(true); std::printf("  low for %.0f%% of the cycle evenly spaced, %.0f%% with the rise moved late\n", even * 100, late * 100);
+    CHECK(std::abs(even - 0.5) < 0.06 && late > 0.72, "moving points in time changed the low share from %.2f to %.2f", even, late);
+}
+static void testUnison16() {
+    std::printf("unison: up to 16 voices\n");
+    auto level = [](int uni) { Rig g; g.e.params[oscParam(0, oPos)] = 0.667f; g.e.params[oscParam(0, oUni)] = (float) uni; g.e.params[oscParam(0, oDetune)] = 0.4f; g.e.params[oscParam(0, oWidth)] = 1; g.e.params[oscParam(0, oPhaseRand)] = 1; g.e.noteOn(57, 1); g.render(2.0);
+        double e = 0, side = 0; for (size_t i = g.l.size() / 2; i < g.l.size(); ++i) { e += g.l[i] * g.l[i] + g.r[i] * g.r[i]; side += (g.l[i] - g.r[i]) * (g.l[i] - g.r[i]); } CHECK(g.finite(2.0f), "%d voices ran out of bounds", uni); return std::make_pair(toDb(std::sqrt(e)), side / e); };
+    const auto one = level(1), eight = level(8), sixteen = level(16); std::printf("  level against one voice: 8 voices %+.1f dB, 16 voices %+.1f dB; stereo share %.2f and %.2f\n", eight.first - one.first, sixteen.first - one.first, eight.second, sixteen.second);
+    CHECK(std::abs(sixteen.first - eight.first) < 1.5, "16 voices are %.1f dB from 8", sixteen.first - eight.first); CHECK(sixteen.second > 0.1, "16 voices are not spread (%.3f)", sixteen.second);
+    { // sixteen separate pitches
+        Rig g; g.e.params[oscParam(0, oTable)] = 0; g.e.params[oscParam(0, oPos)] = 0; g.e.params[oscParam(0, oUni)] = 16; g.e.params[oscParam(0, oDetune)] = 1; g.e.params[oscParam(0, oBlend)] = 0.5f; g.e.noteOn(81, 1); g.render(6.0);
+        const size_t n = 262144; const auto m = spectrum(g.l.data() + g.l.size() - n, n); double top = 0; for (size_t i = 0; i < n / 2; ++i) top = std::max(top, m[i]); int peaks = 0;
+        for (size_t i = (size_t) (800.0 * n / SR); i < (size_t) (960.0 * n / SR); ++i) if (m[i] > 0.05 * top && m[i] > m[i - 1] && m[i] >= m[i + 1] && m[i] > m[i - 2] && m[i] >= m[i + 2]) ++peaks;
+        std::printf("  %d separate pitches around the note\n", peaks); CHECK(peaks == 16, "%d pitches from 16 voices", peaks);
+    }
+    CHECK(paramDef(oscParam(0, oUni)).max == 16.0f && paramDef(oscParam(2, oUni)).max == 16.0f, "the unison row stops at %.0f", paramDef(oscParam(0, oUni)).max);
+}
+static void testTableEdit() {
+    std::printf("wavetable editing\n");
+    const int N = TableEdit::N; TableEdit e; float h[TableEdit::kBars];
+    CHECK(e.count == 1, "a new table has %d frames", e.count);
+    e.harmonics(0, h); CHECK(std::abs(h[0] - 1) < 1e-3f && h[1] < 1e-4f && h[7] < 1e-4f, "a new table is not a sine: %.4f %.5f", h[0], h[1]);
+    e.shape(0, TableEdit::Saw); e.harmonics(0, h); for (int k : {1, 2, 5, 20, 64}) CHECK(std::abs(h[k - 1] - 2.0f / (kPi * (float) k)) < 0.004f, "saw harmonic %d is %.4f", k, h[k - 1]);
+    e.shape(0, TableEdit::Square); e.harmonics(0, h); CHECK(std::abs(h[0] - 4.0f / kPi) < 0.004f && h[1] < 1e-3f && std::abs(h[2] - 4.0f / (3 * kPi)) < 0.004f, "square harmonics %.4f %.4f %.4f", h[0], h[1], h[2]);
+    e.shape(0, TableEdit::Triangle); e.harmonics(0, h); CHECK(std::abs(h[0] - 8.0f / (kPi * kPi)) < 0.004f && h[1] < 1e-3f, "triangle harmonics %.4f %.4f", h[0], h[1]);
+    // one harmonic at a time: the others stay, and it keeps its place in the cycle
+    e.shape(0, TableEdit::Saw); float before[TableEdit::kBars]; e.harmonics(0, before); const std::vector<float> saw(e.frame(0), e.frame(0) + N);
+    e.setHarmonic(0, 3, 0.5f); e.harmonics(0, h); float off = 0; for (int k = 1; k <= TableEdit::kBars; ++k) if (k != 3) off = std::max(off, std::abs(h[k - 1] - before[k - 1]));
+    CHECK(std::abs(h[2] - 0.5f) < 1e-4f && off < 1e-4f, "setting harmonic 3 gave %.4f and moved another by %.5f", h[2], off);
+    e.setHarmonic(0, 3, before[2]); float back = 0; for (int i = 0; i < N; ++i) back = std::max(back, std::abs(e.frame(0)[i] - saw[(size_t) i])); CHECK(back < 1e-4f, "putting a harmonic back leaves the wave %.5f out", back);
+    e.setHarmonic(0, 3, 0); e.harmonics(0, h); CHECK(h[2] < 1e-5f, "a harmonic set to nothing is %.5f", h[2]);
+    e.setHarmonic(0, 3, 0.25f); e.harmonics(0, h); CHECK(std::abs(h[2] - 0.25f) < 1e-4f, "a silent harmonic brought back is %.4f", h[2]);
+    { TableEdit s; s.setHarmonic(0, 1, 0); s.setHarmonic(0, 4, 1); CHECK(std::abs(s.frame(0)[N / 16] - 1) < 0.01f && std::abs(s.frame(0)[0]) < 0.01f, "a harmonic from silence is not a sine (%.3f at its crest)", s.frame(0)[N / 16]); }
+    for (float bar : {0.0f, 0.1f, 0.5f, 0.9f, 1.0f}) CHECK(std::abs(TableEdit::barFor(TableEdit::ampFor(bar)) - bar) < 1e-4f, "bar height %.2f does not come back", bar);
+    CHECK(TableEdit::ampFor(1) == 1.0f && TableEdit::ampFor(0) == 0.0f && std::abs(TableEdit::ampFor(0.5f) - 0.0316f) < 1e-3f, "bar heights mean the wrong levels");
+    // drawing
+    TableEdit d; d.draw(0, 0.25f, -1, 0.75f, 1); CHECK(std::abs(d.frame(0)[N / 2]) < 0.01f && std::abs(d.frame(0)[N / 4] + 1) < 0.01f && std::abs(d.frame(0)[3 * N / 4] - 1) < 0.01f, "a stroke misses its ends or its middle");
+    CHECK(std::abs(d.frame(0)[N / 8] - std::sin(2 * kPi * (N / 8 + 0.5f) / N)) < 1e-4f, "a stroke changed samples outside it");
+    d.draw(0, 0.9f, 0.5f, 0.6f, 0.5f); CHECK(std::abs(d.frame(0)[(int) (0.8f * N)] - 0.5f) < 1e-6f, "a stroke drawn right to left is lost");
+    d.draw(0, -3, 9, 7, -9); bool in = true; for (int i = 0; i < N; ++i) in = in && std::abs(d.frame(0)[i]) <= 1.0f; CHECK(in, "a stroke off the edges leaves samples out of range");
+    d.draw(5, 0, 0, 1, 1); d.shape(-1, 0); d.setHarmonic(3, 1, 1); d.smooth(9); CHECK(d.count == 1, "an edit to a frame that is not there did something");
+    // whole-frame tools
+    TableEdit w; w.shape(0, TableEdit::Saw); const float first = w.frame(0)[10]; w.invert(0); CHECK(std::abs(w.frame(0)[10] + first) < 1e-6f, "invert"); w.reverse(0); CHECK(std::abs(w.frame(0)[N - 11] + first) < 1e-6f, "reverse");
+    w.shape(0, TableEdit::Square); w.harmonics(0, before); w.smooth(0); w.harmonics(0, h); CHECK(h[0] > 0.99f * before[0] && h[62] < 0.5f * before[62], "smooth: harmonic 1 %.3f of what it was, harmonic 63 %.3f", h[0] / before[0], h[62] / before[62]);
+    for (int i = 0; i < N; ++i) w.frame(0)[i] *= 0.2f; w.normalise(0); float pk = 0; for (int i = 0; i < N; ++i) pk = std::max(pk, std::abs(w.frame(0)[i])); CHECK(std::abs(pk - 1) < 1e-5f, "normalise leaves the peak at %.3f", pk);
+    // frames
+    TableEdit f; f.shape(0, TableEdit::Sine); CHECK(f.addFrame(0) == 1 && f.count == 2, "a frame was not added"); f.shape(1, TableEdit::Saw); CHECK(f.addFrame(0) == 1 && f.count == 3 && std::abs(f.frame(2)[100] - (1 - 2 * 100.5f / N)) < 1e-5f, "a frame added in the middle moved the wrong ones");
+    f.addFrame(1); f.addFrame(1); f.blend(0, 4); for (int i : {100, 700, 1500}) CHECK(std::abs(f.frame(2)[i] - 0.5f * (f.frame(0)[i] + f.frame(4)[i])) < 1e-5f, "the middle of a blend is not halfway at sample %d", i);
+    CHECK(f.removeFrame(1) && f.count == 4, "a frame was not removed"); TableEdit one; CHECK(!one.removeFrame(0) && one.count == 1, "the last frame can be removed");
+    { TableEdit full; full.resize(Wavetable::kMaxFrames); CHECK(full.count == Wavetable::kMaxFrames && full.addFrame(3) == -1 && full.count == Wavetable::kMaxFrames, "a full table takes another frame"); }
+    { TableEdit r; r.addFrame(0); r.shape(1, TableEdit::Saw); r.resize(9); CHECK(r.count == 9 && std::abs(r.frame(4)[300] - 0.5f * (r.frame(0)[300] + r.frame(8)[300])) < 1e-5f && std::abs(r.frame(8)[300] - (1 - 2 * 300.5f / N)) < 1e-5f, "more frames do not keep the sweep"); r.resize(2); CHECK(r.count == 2 && std::abs(r.frame(1)[300] - (1 - 2 * 300.5f / N)) < 1e-5f, "fewer frames lose the last one"); }
+    // what plays is what was edited: through a table and back, and through the engine
+    { TableEdit a; a.addFrame(0); a.shape(1, TableEdit::Triangle); a.setHarmonic(1, 5, 0.3f); a.normalise(1); const auto t = a.build("made"); CHECK(t->numFrames == 2 && t->name == "made", "the built table has %d frames", t->numFrames);
+      TableEdit b(*t); float worst = 0; for (int i = 0; i < 2 * N; ++i) worst = std::max(worst, std::abs(a.frames[(size_t) i] - b.frames[(size_t) i])); CHECK(b.count == 2 && worst < 0.01f, "a table read back for editing is %.4f out", worst);
+      TableEdit only; for (int k = 1; k <= 12; ++k) only.setHarmonic(0, k, k == 7 ? 1.0f : 0.0f); const auto seven = only.build("seven"); Rig g; g.e.setWavetable(0, seven.get()); g.e.noteOn(45, 1); g.render(1.0);
+      const size_t n = 32768; const double f7 = partial(g.l.data() + g.l.size() - n, n, 110.0 * 7), f1 = partial(g.l.data() + g.l.size() - n, n, 110.0), f6 = partial(g.l.data() + g.l.size() - n, n, 110.0 * 6);
+      std::printf("  a table with only harmonic 7: 770 Hz is %.0f dB above 110 Hz and %.0f dB above 660 Hz\n", toDb(f7) - toDb(f1), toDb(f7) - toDb(f6)); CHECK(toDb(f7) > toDb(f1) + 60 && toDb(f7) > toDb(f6) + 60, "the edited table does not play as drawn"); }
+}
+// The factory patches go through finishPatch() after they are written. That must leave each one sounding as written
+// until a control is moved, and leave no macro, no mod wheel and no aftertouch without something to do.
+static void testPatchControls() {
+    std::printf("factory patches: every macro, the mod wheel, aftertouch and slide\n");
+    static std::vector<std::unique_ptr<Wavetable>> tabs; if (tabs.empty()) for (int i = 0; i < (int) tableNames().size(); ++i) tabs.push_back(makeFactoryTable(i));
+    auto play = [](const float* params, double seconds, const float* macro, float wheel, float touch, float slide = 0) {
+        auto e = std::make_unique<Engine>(); e->prepare(48000); std::copy(params, params + kNumParams, e->params); for (int m = 0; m < kNumMacros; ++m) e->params[pMacroBase + m] = macro[m];
+        for (int o = 0; o < kNumOscs; ++o) e->setWavetable(o, tabs[(size_t) e->params[oscParam(o, oTable)]].get());
+        e->setTempo(120); e->modWheel(wheel); e->aftertouch(touch); e->slide(slide); const int n = (int) (48000 * seconds); std::vector<float> out((size_t) n * 2);
+        e->noteOn(48, 0.8f); e->noteOn(55, 0.8f);
+        for (int at = 0; at < n; at += 128) { if (at == (n * 3 / 4) / 128 * 128) { e->noteOff(48); e->noteOff(55); } e->process(out.data() + at, out.data() + n + at, std::min(128, n - at)); }
+        return out;
+    };
+    const auto& fin = factoryPatches(); const auto& raw = writtenPatches(); const int count = (int) fin.size();
+    std::vector<float> restDiff((size_t) count, 0.0f); std::vector<std::array<double, 7>> moved((size_t) count); std::atomic<int> next{0};
+    auto work = [&] { for (int i; (i = next++) < count;) {
+        float a[kNumParams], b[kNumParams]; const float none[kNumMacros] = {}; patchParams(raw[(size_t) i], a); patchParams(fin[(size_t) i], b); a[pMaster] = b[pMaster] = -6;
+        const auto x = play(a, 1.5, none, 0, 0), y = play(b, 1.5, none, 0, 0); for (size_t k = 0; k < x.size(); ++k) restDiff[(size_t) i] = std::max(restDiff[(size_t) i], std::abs(x[k] - y[k]));
+        const auto base = play(b, 2.5, none, 0, 0); double energy = 1e-30; for (float s : base) energy += (double) s * s;
+        for (int c = 0; c < 7; ++c) { float m[kNumMacros] = {}; if (c < kNumMacros) m[c] = 1; const auto z = play(b, 2.5, m, c == 4 ? 1.0f : 0.0f, c == 5 ? 1.0f : 0.0f, c == 6 ? 1.0f : 0.0f); double d = 0; for (size_t k = 0; k < z.size(); ++k) d += (double) (z[k] - base[k]) * (z[k] - base[k]); moved[(size_t) i][(size_t) c] = d / energy; }
+    } };
+    std::vector<std::thread> pool; for (unsigned t = 0; t < std::max(2u, std::min(6u, std::thread::hardware_concurrency())); ++t) pool.emplace_back(work); for (auto& t : pool) t.join();
+    static const char* names[7] = {"macro 1", "macro 2", "macro 3", "macro 4", "the mod wheel", "aftertouch", "slide"}; int changed = 0, dead = 0; double least = 1e30;
+    for (int i = 0; i < count; ++i) {
+        CHECK(restDiff[(size_t) i] == 0.0f, "%s: finishing changed it at rest by %.2e", fin[(size_t) i].name, restDiff[(size_t) i]); changed += restDiff[(size_t) i] != 0.0f;
+        if (std::string(fin[(size_t) i].category) == "Init") continue;
+        for (int c = 0; c < 7; ++c) { const double d = moved[(size_t) i][(size_t) c]; CHECK(d > 1e-4, "%s: %s does nothing (%.1e of the sound)", fin[(size_t) i].name, names[c], d); dead += d <= 1e-4; least = std::min(least, d); }
+    }
+    std::printf("  %d patches: %d changed at rest, %d controls doing nothing, the weakest moves %.1f dB of the sound\n", count, changed, dead, 10 * std::log10(least));
+}
+
+// ---- added in 0.12 ----
+static void testTwoFilters() {
+    std::printf("two filters: one after the other, and side by side\n");
+    struct Set { int on1, type1; float cut1; int on2, type2; float cut2; int route; };
+    auto play = [](const Set& s, float macroToCut2 = 0) { auto g = std::make_unique<Rig>(); auto& p = g->e.params; p[oscParam(0, oPos)] = 0.667f;
+        p[pFltOn] = (float) s.on1; p[pFltType] = (float) s.type1; p[pFltCutoff] = s.cut1; p[pFlt2On] = (float) s.on2; p[pFlt2Type] = (float) s.type2; p[pFlt2Cutoff] = s.cut2; p[pFltRoute] = (float) s.route;
+        if (macroToCut2 != 0) { p[pMacroBase] = 1; p[slotParam(0, sSrc)] = msMacro1; p[slotParam(0, sDst)] = mdCutoff2; p[slotParam(0, sAmt)] = macroToCut2; }
+        g->e.noteOn(45, 1); g->render(1.5); return g; };
+    const size_t n = 32768; auto part = [&](const std::unique_ptr<Rig>& g, double hz) { return toDb(partial(g->l.data() + g->l.size() - n, n, hz)); };
+    const auto dry = play({0, 0, 0, 0, 0, 0, 0}), lowOnly = play({1, ftLp24, 2000, 0, 0, 0, 0}), highOnly = play({1, ftHp24, 500, 0, 0, 0, 0});
+    { // in a row: what the second does to each harmonic comes on top of what the first did
+        const auto both = play({1, ftLp24, 2000, 1, ftHp24, 500, 0});
+        for (double hz : {110.0, 330.0, 1100.0, 3300.0}) { const double want = part(lowOnly, hz) + part(highOnly, hz) - part(dry, hz), got = part(both, hz); CHECK(std::abs(want - got) < 1.0, "in a row, %.0f Hz is %.1f dB and should be %.1f", hz, got, want); }
+        std::printf("  in a row, low pass 2 kHz then high pass 500 Hz: 110 Hz %.1f dB, 1100 Hz %.1f dB, 5500 Hz %.1f dB against the plain wave\n", part(both, 110) - part(dry, 110), part(both, 1100) - part(dry, 1100), part(both, 5500) - part(dry, 5500));
+    }
+    { // side by side: the bottom comes from one, the top from the other, and the middle is gone
+        const auto lo = play({1, ftLp24, 300, 0, 0, 0, 0}), hi = play({1, ftHp24, 4000, 0, 0, 0, 0}), both = play({1, ftLp24, 300, 1, ftHp24, 4000, 1});
+        CHECK(std::abs(part(both, 110) - part(lo, 110)) < 1.0, "side by side, the bottom is %.1f dB off", part(both, 110) - part(lo, 110));
+        CHECK(std::abs(part(both, 8800) - part(hi, 8800)) < 1.0, "side by side, the top is %.1f dB off", part(both, 8800) - part(hi, 8800));
+        CHECK(part(both, 1100) < part(dry, 1100) - 18, "side by side, the middle is only %.1f dB down", part(dry, 1100) - part(both, 1100));
+        std::printf("  side by side, low pass 300 Hz with high pass 4 kHz: 110 Hz %.1f dB, 1100 Hz %.1f dB, 8800 Hz %.1f dB against the plain wave\n", part(both, 110) - part(dry, 110), part(both, 1100) - part(dry, 1100), part(both, 8800) - part(dry, 8800));
+    }
+    { // the second alone is the same filter as the first alone, whichever way they are joined
+        for (int route : {0, 1}) for (int type : {(int) ftLp24, (int) ftBp12, (int) ftNotch, (int) ftLadder, (int) ftMorph12}) {
+            const auto one = play({1, type, 900, 0, 0, 0, 0}), two = play({0, 0, 0, 1, type, 900, route}); float worst = 0; for (size_t i = 0; i < one->l.size(); ++i) worst = std::max(worst, std::abs(one->l[i] - two->l[i]));
+            CHECK(worst < 2e-4f, "%s alone in the second place differs by %.2e", filterTypeNames()[(size_t) type].c_str(), worst);
+        }
+    }
+    { // a routing reaches the second filter's cutoff
+        const auto shut = play({0, 0, 0, 1, ftLp24, 300, 0}), opened = play({0, 0, 0, 1, ftLp24, 300, 0}, 0.6f);
+        CHECK(part(opened, 3300) > part(shut, 3300) + 20, "a macro on the second cutoff moved 3300 Hz by %.1f dB", part(opened, 3300) - part(shut, 3300));
+    }
+    // every type in both places at once, chords, both ways round: finite, audible, and two combs ring at their own pitches
+    for (int route : {0, 1}) for (int t1 = 0; t1 < kNumFilterTypes; ++t1) for (int t2 = (t1 * 7) % 3; t2 < kNumFilterTypes; t2 += 3) {
+        Rig g; auto& p = g.e.params; p[oscParam(0, oPos)] = 0.667f; p[oscParam(0, oUni)] = 3; p[pFltOn] = 1; p[pFltType] = (float) t1; p[pFltCutoff] = 700; p[pFltRes] = 0.6f; p[pFltDrive] = 0.3f; p[pFltKey] = 0.5f;
+        p[pFlt2On] = 1; p[pFlt2Type] = (float) t2; p[pFlt2Cutoff] = 1800; p[pFlt2Res] = 0.7f; p[pFlt2Key] = 1; p[pFlt2Morph] = 0.5f; p[pFltRoute] = (float) route;
+        p[slotParam(0, sSrc)] = msLfo1; p[slotParam(0, sDst)] = mdCutoff2; p[slotParam(0, sAmt)] = 0.3f; p[slotParam(1, sSrc)] = msEnv2; p[slotParam(1, sDst)] = mdRes2; p[slotParam(1, sAmt)] = 0.3f;
+        for (int k : {40, 52, 59, 64, 71}) g.e.noteOn(k, 0.9f); g.render(0.4); for (int k : {40, 52}) g.e.noteOff(k); g.render(0.2);
+        double e = 0; for (float s : g.l) e += (double) s * s;
+        CHECK(g.finite(100.0f), "%s into %s, route %d, is not finite or runs away", filterTypeNames()[(size_t) t1].c_str(), filterTypeNames()[(size_t) t2].c_str(), route);
+        if (!(t1 == ftHp24 || t2 == ftHp24 || t1 == ftHp12 || t2 == ftHp12 || t1 == ftBp24 || t2 == ftBp24 || route == 0)) CHECK(e > 1e-4, "%s beside %s is silent", filterTypeNames()[(size_t) t1].c_str(), filterTypeNames()[(size_t) t2].c_str());
+    }
+    {
+        Rig g; auto& p = g.e.params; p[oscParam(0, oOn)] = 0; p[pNoiseOn] = 1; p[pNoiseLevel] = 1; p[pFltOn] = 1; p[pFltType] = ftComb; p[pFltCutoff] = 440; p[pFltRes] = 0.97f; p[pFlt2On] = 1; p[pFlt2Type] = ftComb; p[pFlt2Cutoff] = 587; p[pFlt2Res] = 0.97f; p[pFltRoute] = 1;
+        g.e.noteOn(60, 1); g.render(1.5); const auto m = spectrum(g.l.data() + g.l.size() - n, n); auto level = [&](double hz) { double e = 0; const size_t b = (size_t) (hz / SR * n); for (size_t i = b - 3; i <= b + 3; ++i) e = std::max(e, m[i]); return toDb(e); };
+        const double a = level(440), b = level(587), between = level(510); std::printf("  two combs side by side: 440 Hz %.1f dB, 587 Hz %.1f dB, 510 Hz between them %.1f dB\n", a, b, between);
+        CHECK(a > between + 12 && b > between + 12, "two combs do not ring apart: %.1f %.1f against %.1f", a, b, between);
+    }
+}
+
+static void testPerNote() {
+    std::printf("per-note bend, pressure and slide (MPE)\n");
+    const size_t n = 32768; auto hzOf = [](double note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); };
+    auto rig = [] { auto g = std::make_unique<Rig>(); g->e.params[oscParam(0, oPos)] = 0; g->e.params[pAmpLevel] = 0.5f; g->e.params[envParam(0, eS)] = 1; return g; };
+    auto part = [&](const std::unique_ptr<Rig>& g, double note) { return toDb(partial(g->l.data() + g->l.size() - n, n, hzOf(note))); };
+    { // bend one note of two
+        auto g = rig(); g->e.noteOn(60, 0.8f, 2); g->e.noteOn(67, 0.8f, 3); g->e.channelBend(2, 1.0f); g->render(1.2);
+        const double bent = part(g, 61), stayed = part(g, 60), other = part(g, 67), otherBent = part(g, 68); std::printf("  bend on one channel: its note at the new pitch %.1f dB, at the old %.1f dB; the other note %.1f dB, moved %.1f dB\n", bent, stayed, other, otherBent);
+        CHECK(bent > stayed + 40 && other > otherBent + 40 && std::abs(bent - other) < 1.0, "a channel's bend moved the wrong notes");
+    }
+    { // pressure and slide on one note of two
+        for (int src : {(int) msAftertouch, (int) msSlide}) {
+            auto g = rig(); auto& p = g->e.params; p[slotParam(0, sSrc)] = (float) src; p[slotParam(0, sDst)] = mdAmpLevel; p[slotParam(0, sAmt)] = 0.5f;
+            g->e.noteOn(60, 0.8f, 2); g->e.noteOn(67, 0.8f, 3); g->render(0.3); const double before = part(g, 67) - part(g, 60);
+            if (src == msAftertouch) g->e.channelPressure(3, 1.0f); else g->e.channelSlide(3, 1.0f);
+            g->render(1.2); const double pressed = part(g, 67), other = part(g, 60);
+            CHECK(std::abs(before) < 1.0 && pressed > other + 10, "%s on one channel: its note %.1f dB, the other %.1f dB", modSourceNames()[(size_t) src].c_str(), pressed, other);
+        }
+    }
+    { // pressure on one key, without channels
+        auto g = rig(); auto& p = g->e.params; p[slotParam(0, sSrc)] = msAftertouch; p[slotParam(0, sDst)] = mdAmpLevel; p[slotParam(0, sAmt)] = 0.5f;
+        g->e.noteOn(60, 0.8f); g->e.noteOn(67, 0.8f); g->render(0.2); g->e.keyPressure(67, 1.0f); g->render(1.2);
+        CHECK(part(g, 67) > part(g, 60) + 10, "pressure on one key: %.1f dB against %.1f dB", part(g, 67), part(g, 60));
+    }
+    { // a ringing note keeps its bend when its channel goes to a new note
+        auto g = rig(); g->e.params[envParam(0, eR)] = 6; g->e.noteOn(60, 0.8f, 2); g->e.channelBend(2, 1.0f); g->render(0.3); g->e.noteOff(60); g->e.channelBend(2, 0.0f); g->e.noteOn(72, 0.8f, 2); g->render(1.0);
+        CHECK(part(g, 61) > part(g, 60) + 30, "the ringing note lost its bend: %.1f dB at the bent pitch, %.1f dB at the plain one", part(g, 61), part(g, 60));
+        CHECK(part(g, 72) > part(g, 73) + 30, "the new note took the old bend");
+    }
+    { // the pattern's notes have no channel: they hear the hardest press
+        auto level = [&](float press) { auto g = rig(); auto& p = g->e.params; p[pArpOn] = 1; p[slotParam(0, sSrc)] = msAftertouch; p[slotParam(0, sDst)] = mdAmpLevel; p[slotParam(0, sAmt)] = 0.5f;
+            g->e.noteOn(60, 0.8f, 2); g->e.channelPressure(2, press); g->render(2.0); double e = 0; for (float s : g->l) e += (double) s * s; return toDb(std::sqrt(e / (double) g->l.size())); };
+        const double soft = level(0), hard = level(1); CHECK(hard > soft + 6, "pressure with the pattern on: %.1f dB against %.1f dB", hard, soft);
+    }
+    { // with nothing arriving on channels, nothing changes
+        auto a = rig(), b = rig(); a->e.noteOn(60, 0.8f); a->e.pitchBend(0.5f); a->e.aftertouch(0.7f); b->e.noteOn(60, 0.8f, 1); b->e.pitchBend(0.5f); b->e.aftertouch(0.7f); b->e.channelBend(1, 5.0f); a->render(0.3); b->render(0.3);
+        CHECK(a->l == b->l, "a note on channel 1 is not played as a plain note");
+    }
+}
+
+static void testAudioTable() {
+    std::printf("a recording as a wavetable\n");
+    const double pi = 3.14159265358979323846, sr = 44100, hz = 220.3; const int N = 2048, len = (int) (sr * 2.0), lead = 4410;
+    // a note that changes as it goes: the second harmonic dies away, the third grows, and it wavers a little in pitch
+    std::vector<float> note((size_t) (lead + len + 3000), 0.0f); double ph = 0;
+    for (int i = 0; i < len; ++i) { const double t = (double) i / len; ph += 2 * pi * hz * (1 + 0.003 * std::sin(2 * pi * 5 * i / sr)) / sr; note[(size_t) (lead + i)] = (float) (0.5 * (std::sin(ph) + 0.8 * (1 - t) * std::sin(2 * ph + 1.0) + 0.6 * t * std::sin(3 * ph + 2.0))); }
+    const AudioTable t = tableFromAudio(note.data(), (int) note.size(), sr);
+    std::printf("  a 2 s note at %.1f Hz: read as %.1f Hz, %d frames\n", hz, t.hz, t.count);
+    CHECK(t.pitched && std::abs(t.hz / hz - 1) < 0.005, "pitch read as %.2f Hz", t.hz);
+    CHECK(t.count == 64, "%d frames", t.count);
+    if (t.count > 1) {
+        auto harmonic = [&](int frame, int h) { std::complex<double> s = 0; for (int i = 0; i < N; ++i) s += (double) t.frames[(size_t) frame * N + (size_t) i] * std::polar(1.0, -2 * pi * h * i / N); return s * (2.0 / N); };
+        const double a2 = std::abs(harmonic(1, 2)) / std::abs(harmonic(1, 1)), a3 = std::abs(harmonic(1, 3)) / std::abs(harmonic(1, 1)), z2 = std::abs(harmonic(t.count - 2, 2)) / std::abs(harmonic(t.count - 2, 1)), z3 = std::abs(harmonic(t.count - 2, 3)) / std::abs(harmonic(t.count - 2, 1));
+        std::printf("  second and third harmonics against the first: %.2f and %.2f near the start, %.2f and %.2f near the end\n", a2, a3, z2, z3);
+        CHECK(std::abs(a2 - 0.78) < 0.06 && a3 < 0.06 && z2 < 0.06 && std::abs(z3 - 0.58) < 0.06, "the harmonics are not the recording's");
+        double stray = 0, turn = 0; for (int f = 0; f < t.count; ++f) { for (int h = 4; h < 40; ++h) stray = std::max(stray, std::abs(harmonic(f, h)) / std::abs(harmonic(f, 1))); const auto c = harmonic(f, 1); turn = std::max(turn, std::abs(std::arg(c * std::complex<double>(0, 1)))); }
+        CHECK(stray < 0.02, "a harmonic that is not in the recording reads %.3f", stray);
+        CHECK(turn < 0.02, "the frames' fundamentals are %.3f radians apart", turn);
+        float peak = 0; for (float s : t.frames) peak = std::max(peak, std::abs(s)); CHECK(peak <= 1.0001f && peak > 0.99f, "peak %.3f", peak);
+        // played: the table at its first frame sounds like the start of the note
+        auto wt = buildWavetable(t.frames, t.count, "note"); Rig g; g.e.setWavetable(0, wt.get()); g.e.params[oscParam(0, oPos)] = 1.0f / 63.0f; g.e.noteOn(57, 1); g.render(1.0); const size_t n = 32768;
+        const double played = partial(g.l.data() + g.l.size() - n, n, 440) / partial(g.l.data() + g.l.size() - n, n, 220); CHECK(std::abs(played - a2) < 0.03, "played back, the second harmonic is %.2f, in the table %.2f", played, a2);
+    }
+    { // through the file reader: a long recording is resynthesised, a ready table and a short cycle are taken as they are
+        std::vector<float> sine(100000); for (size_t i = 0; i < sine.size(); ++i) sine[i] = (float) (0.7 * std::sin(2 * pi * 441.0 * (double) i / 44100.0));
+        auto bytes = makeWav(sine, 16, false, 0); WavData w; std::string err; ImportNote how; std::vector<float> fr; CHECK(parseWav(bytes.data(), bytes.size(), w, err), "%s", err.c_str());
+        const int count = framesFromSamples(w, fr, &how); CHECK(how.fromAudio && how.pitched && std::abs(how.hz - 441) < 2 && count > 8, "a long sine came in as %d frames, from audio %d, %.1f Hz", count, (int) how.fromAudio, how.hz);
+        std::vector<float> ready((size_t) 5 * N, 0.25f); bytes = makeWav(ready, 16, false, 0); CHECK(parseWav(bytes.data(), bytes.size(), w, err) && framesFromSamples(w, fr, &how) == 5 && !how.fromAudio, "a ready table was resynthesised");
+        std::vector<float> one(600, 0.1f); bytes = makeWav(one, 16, false, 0); CHECK(parseWav(bytes.data(), bytes.size(), w, err) && framesFromSamples(w, fr, &how) == 1 && !how.fromAudio, "a short cycle was resynthesised");
+    }
+    { // no pitch: still a table, and its frames differ
+        Rng rng{12345u}; std::vector<float> hiss(48000); for (auto& s : hiss) s = rng.bi() * 0.5f;
+        const AudioTable h = tableFromAudio(hiss.data(), (int) hiss.size(), 48000); double differ = 0; if (h.count > 1) for (int i = 0; i < N; ++i) differ += std::abs(h.frames[(size_t) i] - h.frames[(size_t) N + (size_t) i]);
+        bool finite = true; for (float s : h.frames) finite = finite && std::isfinite(s);
+        CHECK(!h.pitched && h.count > 4 && differ > 10 && finite, "noise: pitched %d, %d frames", (int) h.pitched, h.count);
+    }
+    { // nothing to work with
+        std::vector<float> quiet(50000, 0.0f); CHECK(tableFromAudio(quiet.data(), (int) quiet.size(), 48000).count == 0, "silence made a table"); CHECK(tableFromAudio(nullptr, 0, 48000).count == 0, "nothing made a table");
+        std::vector<float> bad(20000, std::numeric_limits<float>::quiet_NaN()); CHECK(tableFromAudio(bad.data(), (int) bad.size(), 48000).count == 0, "not-a-number made a table");
+        std::vector<float> click(20000, 0.0f); click[10000] = 1; const AudioTable c = tableFromAudio(click.data(), (int) click.size(), 48000); bool finite = true; for (float s : c.frames) finite = finite && std::isfinite(s); CHECK(finite, "a click gave something that is not a number");
+    }
+    { // a long file does not take long
+        std::vector<float> longNote((size_t) (48000 * 20)); for (size_t i = 0; i < longNote.size(); ++i) longNote[i] = (float) (0.5 * std::sin(2 * pi * 110.0 * (double) i / 48000.0) + 0.2 * std::sin(2 * pi * 330.0 * (double) i / 48000.0));
+        const auto t0 = std::chrono::steady_clock::now(); const AudioTable l = tableFromAudio(longNote.data(), (int) longNote.size(), 48000); const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("  20 s of audio: %d frames in %.0f ms\n", l.count, ms); CHECK(l.count == 64 && ms < 1500, "20 s took %.0f ms for %d frames", ms, l.count);
+    }
+}
+
+static void testRandomSettings() {
+    std::printf("random settings: every parameter anywhere, at four sample rates\n");
+    Rng rng; Rig g; int bad = 0; float peak = 0; const double rates[] = {48000, 192000, 44100, 96000};
+    for (int run = 0; run < 240; ++run) {
+        if (run % 60 == 0) g.e.prepare(rates[run / 60]);
+        for (int i = 0; i < kNumParams; ++i) if (i != pMaster) g.e.params[i] = paramDef(i).fromNorm(rng.uni());
+        for (int o = 0; o < kNumOscs; ++o) g.e.setWavetable(o, table((int) g.e.params[oscParam(o, oTable)]));
+        g.l.clear(); g.r.clear(); for (int n = 0; n < 4; ++n) { g.e.noteOn(24 + (int) (rng.next() % 80), rng.uni()); g.render(0.04, 1 + (int) (rng.next() % 300)); } g.e.allNotesOff(); g.render(0.05);
+        if (!g.finite(60)) { ++bad; g.e.prepare(rates[run / 60]); } for (float x : g.l) if (std::isfinite(x)) peak = std::max(peak, std::abs(x));
+    }
+    std::printf("  240 runs, peak %.1f\n", peak); CHECK(bad == 0, "%d random settings ran away", bad);
+}
+
 int main(int argc, char** argv) {
     // With two numbers, runs one share of the tests: "tenet_engine_tests 1 3" is the second of three.
     const int share = argc > 2 ? std::atoi(argv[1]) : 0, shares = argc > 2 ? std::max(1, std::atoi(argv[2])) : 1;
-    void (*const all[])() = {testOscC, testPattern, testPhrases, testReach, testTables, testTuning, testAliasing, testMipBoundaries, testFilter, testEnvelope, testVoices, testImport, testDeterminism, testMatrix};
+    void (*const all[])() = {testOscC, testPattern, testPhrases, testReach, testTables, testTuning, testAliasing, testMipBoundaries, testFilter, testEnvelope, testVoices, testImport, testDeterminism, testMatrix,
+        testDrawnFilters, testBentEnvelope, testDrawnLfo, testNewWarps, testNewEffects, testNoiseTypes, testFxOrder, testExport, testRandomSettings, testPatchControls, testTwoFilters, testPerNote, testAudioTable, testMoreFilters, testFreeLfo, testUnison16, testTableEdit};
     for (int i = 0; i < (int) std::size(all); ++i) if (i % shares == share) all[i]();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

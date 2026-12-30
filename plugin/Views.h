@@ -46,7 +46,7 @@ public:
         const juce::Rectangle<int> tag(map.getX(), map.getBottom() - 13, 8 + 7 * frameText.length(), 13);
         g.setColour(pal.bg.withAlpha(0.8f)); g.fillRect(tag);
         g.setColour(pal.text.withAlpha(shownOn ? 0.9f : 0.5f)); g.drawText(frameText, tag, juce::Justification::centred, false);
-        // single cycle at the marker, with bend or sync applied
+        // single cycle at the marker, warped by the engine's own function
         const int f0 = F > 1 ? juce::jmin((int) fp, F - 2) : 0;
         const float w = F > 1 ? fp - (float) f0 : 0.0f;
         const float* a = table->frame(3, f0); const float* b = F > 1 ? table->frame(3, f0 + 1) : a;
@@ -55,10 +55,10 @@ public:
         juce::Path line;
         for (int i = 0; i <= 96; ++i) {
             float ph = (float) i / 96.0f;
-            if (shownMode == 1) { const float k = std::exp2(3.0f * shownWarp); ph = ph / (ph + k * (1.0f - ph)); }
-            else if (shownMode == 2) { ph *= 1.0f + 7.0f * shownWarp; ph -= std::floor(ph); }
+            const float level = tenet::warpLevel(shownMode, ph, shownWarp);
+            ph = tenet::warpPhase(shownMode, ph, shownWarp);
             const int idx = juce::jmin((int) (ph * 2048.0f), 2047);
-            const float s = a[idx] + w * (b[idx] - a[idx]);
+            const float s = level * (a[idx] + w * (b[idx] - a[idx]));
             const float x = wr.getX() + wr.getWidth() * (float) i / 96.0f, y = wr.getCentreY() - s * wr.getHeight() * 0.5f;
             if (i == 0) line.startNewSubPath(x, y); else line.lineTo(x, y);
         }
@@ -352,96 +352,219 @@ public:
         sp.lineTo(r.getRight(), r.getBottom()); sp.closeSubPath();
         g.setColour(pal.muted.withAlpha(0.22f)); g.fillPath(sp);
 
-        const bool on = proc.raw(tenet::pFltOn)->load() > 0.5f;
-        const int type = (int) proc.raw(tenet::pFltType)->load();
-        const bool two = type == 1 || type == 3 || type == 5;
-        const float cutN = proc.engine.dispVoices.load() > 0 ? proc.engine.dispCutoff.load() : tenet::paramDef(tenet::pFltCutoff).toNorm(proc.raw(tenet::pFltCutoff)->load());
-        const float fc = tenet::paramDef(tenet::pFltCutoff).fromNorm(cutN);
-        float q = 0.707f * std::pow(42.0f, proc.raw(tenet::pFltRes)->load()); if (two) q = std::pow(q, 0.62f);
-        const float k = 1.0f / q;
-        juce::Path curve;
-        for (int i = 0; i <= 160; ++i) {
-            const float f = 20.0f * std::pow(1000.0f, (float) i / 160.0f), w = f / fc;
-            const std::complex<float> s(0.0f, w), den = s * s + k * s + 1.0f;
-            std::complex<float> h;
-            switch (type) { case 0: case 1: h = 1.0f / den; break; case 2: case 3: h = s / den; break; case 4: case 5: h = s * s / den; break; default: h = (s * s + 1.0f) / den; break; }
-            float db = 20.0f * std::log10(std::abs(h) + 1e-6f); if (two) db *= 2.0f;
-            const float y = r.getY() + r.getHeight() * juce::jlimit(0.0f, 1.0f, (30.0f - db) / 78.0f);
-            if (i == 0) curve.startNewSubPath(r.getX(), y); else curve.lineTo(r.getX() + r.getWidth() * (float) i / 160.0f, y);
+        // the filter being looked at in full, and the other one, when it is on, faint behind it
+        for (int pass = 0; pass < 2; ++pass) {
+            const int f = pass == 0 ? 1 - which : which; const bool shown = f == which;
+            const bool on = proc.raw(f == 0 ? tenet::pFltOn : tenet::pFlt2On)->load() > 0.5f;
+            if (!shown && !on) continue;
+            const int type = (int) proc.raw(f == 0 ? tenet::pFltType : tenet::pFlt2Type)->load(), cutId = f == 0 ? tenet::pFltCutoff : tenet::pFlt2Cutoff;
+            const float cutN = f == 0 && proc.engine.dispVoices.load() > 0 ? proc.engine.dispCutoff.load() : tenet::paramDef(cutId).toNorm(proc.raw(cutId)->load());
+            const float fc = tenet::paramDef(cutId).fromNorm(cutN);
+            const float res = proc.raw(f == 0 ? tenet::pFltRes : tenet::pFlt2Res)->load();
+            juce::Path curve;
+            const int points = tenet::isComb(type) ? 596 : 160; // a comb's teeth crowd together towards the top
+            const float morph = proc.raw(f == 0 ? tenet::pFltMorph : tenet::pFlt2Morph)->load();
+            for (int i = 0; i <= points; ++i) {
+                const float t = (float) i / (float) points, db = tenet::filterMagnitude(type, 20.0f * std::pow(1000.0f, t), fc, cutN, res, morph);
+                const float y = r.getY() + r.getHeight() * juce::jlimit(0.0f, 1.0f, (30.0f - db) / 78.0f);
+                if (i == 0) curve.startNewSubPath(r.getX(), y); else curve.lineTo(r.getX() + r.getWidth() * t, y);
+            }
+            if (!shown) { g.setColour(pal.muted.withAlpha(0.7f)); g.strokePath(curve, juce::PathStrokeType(1.0f, juce::PathStrokeType::curved)); continue; }
+            g.setColour(pal.text.withAlpha(on ? 1.0f : 0.3f)); g.strokePath(curve, juce::PathStrokeType(tenet::isComb(type) ? 1.25f : 2.0f, juce::PathStrokeType::curved));
+            g.setColour(pal.mod.withAlpha(on ? 0.9f : 0.3f)); g.fillRect(xFor(fc) - 0.5f, r.getY(), 1.0f, r.getHeight());
         }
-        g.setColour(pal.text.withAlpha(on ? 1.0f : 0.3f)); g.strokePath(curve, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved));
-        g.setColour(pal.mod.withAlpha(on ? 0.9f : 0.3f)); g.fillRect(xFor(fc) - 0.5f, r.getY(), 1.0f, r.getHeight());
     }
-    void mouseDown(const juce::MouseEvent& e) override { proc.param(tenet::pFltCutoff)->beginChangeGesture(); proc.param(tenet::pFltRes)->beginChangeGesture(); mouseDrag(e); }
+    int which = 0; // 0: the first filter is the one drawn in full and moved by dragging, 1: the second
+    int cutId() const { return which == 0 ? tenet::pFltCutoff : tenet::pFlt2Cutoff; }
+    int resId() const { return which == 0 ? tenet::pFltRes : tenet::pFlt2Res; }
+    void mouseDown(const juce::MouseEvent& e) override { held[0] = cutId(); held[1] = resId(); proc.param(held[0])->beginChangeGesture(); proc.param(held[1])->beginChangeGesture(); mouseDrag(e); }
     void mouseDrag(const juce::MouseEvent& e) override {
-        proc.param(tenet::pFltCutoff)->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, (float) e.x / (float) getWidth()));
-        proc.param(tenet::pFltRes)->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, 1.0f - (float) e.y / (float) getHeight()));
+        proc.param(held[0])->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, (float) e.x / (float) getWidth()));
+        proc.param(held[1])->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, 1.0f - (float) e.y / (float) getHeight()));
     }
-    void mouseUp(const juce::MouseEvent&) override { proc.param(tenet::pFltCutoff)->endChangeGesture(); proc.param(tenet::pFltRes)->endChangeGesture(); }
+    void mouseUp(const juce::MouseEvent&) override { proc.param(held[0])->endChangeGesture(); proc.param(held[1])->endChangeGesture(); }
 private:
+    int held[2] = {tenet::pFltCutoff, tenet::pFltRes};
     static constexpr int kBands = 72;
     float xFor(float hz) const { return (float) getWidth() * std::log(hz / 20.0f) / std::log(1000.0f); }
     TenetProcessor& proc; float bands[kBands] = {};
 };
 
+// Drawn by running the engine's own envelope, with each stage given a width that keeps short ones visible.
 class EnvView : public juce::Component {
 public:
     explicit EnvView(TenetProcessor& p) : proc(p) { setTitle("Envelope shape"); }
     int env = 0;
     void tick() {
-        float v[5] = {proc.raw(tenet::envParam(env, 0))->load(), proc.raw(tenet::envParam(env, 1))->load(), proc.raw(tenet::envParam(env, 2))->load(), proc.raw(tenet::envParam(env, 3))->load(), proc.engine.dispEnv[env].load()};
-        bool ch = shownEnv != env; for (int i = 0; i < 5; ++i) if (std::abs(v[i] - shown[i]) > 1e-4f) { ch = true; shown[i] = v[i]; }
+        const int ids[6] = {tenet::envParam(env, 0), tenet::envParam(env, 1), tenet::envParam(env, 2), tenet::envParam(env, 3), tenet::envHoldParam(env), tenet::envCurveParam(env)};
+        bool ch = shownEnv != env;
+        for (int i = 0; i < 7; ++i) { const float v = i < 6 ? proc.raw(ids[i])->load() : proc.engine.dispEnv[env].load(); if (std::abs(v - shown[i]) > 1e-4f) { ch = true; shown[i] = v; } }
         shownEnv = env; if (ch) repaint();
     }
     void paint(juce::Graphics& g) override {
         const auto& lk = Look::of(*this); const auto& pal = lk.pal;
-        const auto r = getLocalBounds().toFloat().reduced(8.0f, 8.0f);
-        const float a = shown[0], d = shown[1], s = shown[2], rel = shown[3];
+        const auto r = getLocalBounds().toFloat().reduced(8.0f, 4.0f);
+        const float s = shown[2], curve = shown[5]; const bool holds = shown[4] > tenet::Envelope::kNoHold;
         auto wid = [](float t) { return std::pow(t, 0.3f); };
-        const float wa = wid(a), wd = wid(d), wr = wid(rel), hold = 0.9f, total = wa + wd + wr + hold;
-        juce::Path p; p.startNewSubPath(r.getX(), r.getBottom());
+        const float wa = wid(shown[0]), wh = holds ? wid(shown[4]) : 0.0f, wd = wid(shown[1]), wr = wid(shown[3]), rest = 0.9f, total = wa + wh + wd + wr + rest;
         auto X = [&](float u) { return r.getX() + r.getWidth() * u / total; };
         auto Y = [&](float lv) { return r.getBottom() - r.getHeight() * lv; };
-        for (int i = 1; i <= 24; ++i) { const float t = (float) i / 24.0f; p.lineTo(X(wa * t), Y(juce::jmin(1.0f, 1.2f * (1.0f - std::exp(-t * 1.7918f))))); }
-        for (int i = 1; i <= 24; ++i) { const float t = (float) i / 24.0f; p.lineTo(X(wa + wd * t), Y(s + (1.0f - s) * std::exp(-4.605f * t))); }
-        p.lineTo(X(wa + wd + hold), Y(s));
-        for (int i = 1; i <= 24; ++i) { const float t = (float) i / 24.0f; p.lineTo(X(wa + wd + hold + wr * t), Y(s * std::exp(-4.605f * t))); }
+        juce::Path p; p.startNewSubPath(r.getX(), r.getBottom());
+        tenet::Envelope e; constexpr int n = 32; constexpr float dt = 1.0f / (float) n; // every stage lasts one unit here
+        auto stage = [&](float from, float width) { for (int i = 1; i <= n; ++i) p.lineTo(X(from + width * (float) i * dt), Y(e.advance(dt, 1, 1, s, 1, 0, curve))); };
+        e.gate(true); stage(0, wa); e.level = 1; e.stage = tenet::Envelope::Decay; e.pos = -1;
+        p.lineTo(X(wa), Y(1)); p.lineTo(X(wa + wh), Y(1)); stage(wa + wh, wd);
+        p.lineTo(X(wa + wh + wd + rest), Y(s)); e.level = s; e.gate(false); stage(wa + wh + wd + rest, wr);
         juce::Path fill = p; fill.lineTo(r.getRight(), r.getBottom()); fill.closeSubPath();
         g.setColour(pal.mod.withAlpha(0.10f)); g.fillPath(fill);
-        g.setColour(pal.line); g.fillRect(X(wa), r.getY(), 1.0f, r.getHeight()); g.fillRect(X(wa + wd), r.getY(), 1.0f, r.getHeight()); g.fillRect(X(wa + wd + hold), r.getY(), 1.0f, r.getHeight());
+        g.setColour(pal.line); for (float u : {wa, wa + wh, wa + wh + wd, wa + wh + wd + rest}) g.fillRect(X(u), r.getY(), 1.0f, r.getHeight());
         g.setColour(pal.text); g.strokePath(p, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved));
         // live level of the newest voice
-        const float lv = shown[4];
+        const float lv = shown[6];
         if (lv > 0.001f) { g.setColour(pal.mod); g.fillRect(r.getX(), Y(lv) - 0.5f, r.getWidth(), 1.0f); g.fillRect(r.getRight() - 3.0f, Y(lv) - 3.0f, 6.0f, 6.0f); }
     }
 private:
-    TenetProcessor& proc; float shown[5] = {-1, -1, -1, -1, -1}; int shownEnv = -1;
+    TenetProcessor& proc; float shown[7] = {-1, -1, -1, -1, -1, -9, -1}; int shownEnv = -1;
 };
 
-class LfoView : public juce::Component {
+// The LFO's cycle. With a Draw shape, drag across it to draw its 16 points; the arrow keys move and change one.
+// Shift-drag takes hold of the nearest point and moves it in time as well, as far as its neighbours.
+class LfoView : public juce::Component, public juce::SettableTooltipClient {
 public:
-    explicit LfoView(TenetProcessor& p) : proc(p) { setTitle("LFO shape"); }
+    explicit LfoView(TenetProcessor& p) : proc(p) { setTitle("LFO shape"); setWantsKeyboardFocus(true); }
     int lfo = 0;
-    void tick() { repaint(); }
+    void tick() {
+        const bool d = drawn();
+        if (d != wasDrawn) { wasDrawn = d; setMouseCursor(d ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor); setTooltip(d ? "Drag to draw. Shift-drag a point to move it earlier or later. Double-click puts a point back" : "Choose a Draw shape to make your own"); }
+        repaint();
+    }
     void paint(juce::Graphics& g) override {
         const auto& lk = Look::of(*this); const auto& pal = lk.pal;
-        const auto r = getLocalBounds().toFloat().reduced(8.0f, 10.0f);
-        const int shape = (int) proc.raw(tenet::lfoParam(lfo, tenet::lShape))->load();
+        const auto r = area();
+        const int shape = (int) proc.raw(tenet::lfoParam(lfo, tenet::lShape))->load(); const bool d = drawn();
+        const bool once = proc.raw(tenet::lfoOnceParam(lfo))->load() > 0.5f && proc.raw(tenet::lfoParam(lfo, tenet::lRetrig))->load() > 0.5f;
+        float pts[tenet::kLfoPoints]; for (int i = 0; i < tenet::kLfoPoints; ++i) pts[i] = proc.raw(tenet::lfoPointParam(lfo, i))->load();
+        float ts[tenet::kLfoPoints]; const bool moved = times(ts); const float* when = moved ? ts : nullptr;
         const double phase = proc.engine.dispLfoPhase[lfo].load(), cyc = std::floor(phase);
+        auto at = [&](double t) { return tenet::lfoShape(shape, cyc + (once ? tenet::lfoOncePhase(shape, t, when) : t), 77u + (uint32_t) lfo, pts, when); };
+        auto Y = [&](float v) { return r.getCentreY() - v * r.getHeight() * 0.5f; };
+        if (d) { g.setColour(pal.surface); for (int i = 0; i < tenet::kLfoPoints; i += 4) g.fillRect(colX(i), r.getY(), colW() - 1.0f, r.getHeight()); }
         g.setColour(pal.line); g.fillRect(r.getX(), r.getCentreY() - 0.5f, r.getWidth(), 1.0f);
         juce::Path p;
-        for (int i = 0; i <= 200; ++i) {
-            const float v = tenet::lfoShape(shape, cyc + (double) i / 200.0 * 0.9999, 77u + (uint32_t) lfo);
-            const float x = r.getX() + r.getWidth() * (float) i / 200.0f, y = r.getCentreY() - v * r.getHeight() * 0.5f;
-            if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
-        }
+        for (int i = 0; i <= 200; ++i) { const float x = r.getX() + r.getWidth() * (float) i / 200.0f, y = Y(at((double) i / 200.0 * 0.9999)); if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y); }
         g.setColour(pal.text); g.strokePath(p, juce::PathStrokeType(2.0f));
-        const float fr = (float) (phase - cyc), v = tenet::lfoShape(shape, phase, 77u + (uint32_t) lfo);
-        const float x = r.getX() + r.getWidth() * fr, y = r.getCentreY() - v * r.getHeight() * 0.5f;
+        if (d) for (int i = 0; i < tenet::kLfoPoints; ++i) {
+            const bool here = hasKeyboardFocus(false) && i == cursor; const float side = here ? 7.0f : 4.0f;
+            g.setColour(here ? pal.mod : pal.text); g.fillRect(juce::Rectangle<float>(side, side).withCentre({moved ? r.getX() + r.getWidth() * ts[i] : colX(i) + (shape == tenet::lsDrawStep ? colW() * 0.5f : 0.0f), Y(pts[i])}));
+        }
+        const float fr = (float) (phase - cyc), x = r.getX() + r.getWidth() * fr, y = Y(at(fr));
         g.setColour(pal.mod); g.fillRect(x - 0.5f, r.getY(), 1.0f, r.getHeight()); g.fillRect(x - 3.5f, y - 3.5f, 7.0f, 7.0f);
+        focusRing(g, *this, getLocalBounds().toFloat().reduced(0.5f));
     }
+    void mouseDown(const juce::MouseEvent& e) override {
+        last = -1; held = -1;
+        if (drawn() && e.mods.isShiftDown()) { // take hold of the nearest point
+            float ts[tenet::kLfoPoints]; times(ts); float best = 1e9f;
+            for (int i = 0; i < tenet::kLfoPoints; ++i) { const float d = e.position.getDistanceFrom({area().getX() + area().getWidth() * ts[i], area().getCentreY() - proc.raw(tenet::lfoPointParam(lfo, i))->load() * area().getHeight() * 0.5f}); if (d < best) { best = d; held = i; } }
+            cursor = held;
+        }
+        if (e.getNumberOfClicks() < 2) mouseDrag(e);
+    }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        if (!drawn() || e.getNumberOfClicks() > 1) return;
+        if (held >= 0) { // one point, up and down and along
+            set(held, juce::jlimit(-1.0f, 1.0f, (area().getCentreY() - e.position.y) / (area().getHeight() * 0.5f)));
+            setTime(held, (e.position.x - area().getX()) / area().getWidth());
+            return;
+        }
+        const int i = pointAt(e.position.x); const float v = juce::jlimit(-1.0f, 1.0f, (area().getCentreY() - e.position.y) / (area().getHeight() * 0.5f));
+        const int from = last < 0 ? i : last; const float was = last < 0 ? v : lastValue; // a fast drag still fills every point it passes
+        for (int k = from, step = i < from ? -1 : 1;; k += step) { set(k, k == i ? v : was + (v - was) * (float) (k - from) / (float) (i - from)); if (k == i) break; }
+        cursor = last = i; lastValue = v;
+    }
+    void mouseDoubleClick(const juce::MouseEvent& e) override { if (drawn()) { const int i = pointAt(e.position.x); set(i, 0.0f); setTime(i, tenet::lfoGridTime(i)); } }
+    bool keyPressed(const juce::KeyPress& k) override {
+        if (!drawn()) return false;
+        const float v = proc.raw(tenet::lfoPointParam(lfo, cursor))->load();
+        if (k.getModifiers().isShiftDown() && (k.isKeyCode(juce::KeyPress::leftKey) || k.isKeyCode(juce::KeyPress::rightKey))) { float ts[tenet::kLfoPoints]; times(ts); setTime(cursor, ts[cursor] + (k.isKeyCode(juce::KeyPress::leftKey) ? -1.0f : 1.0f) / 64.0f); }
+        else if (k == juce::KeyPress::leftKey) cursor = (cursor + tenet::kLfoPoints - 1) % tenet::kLfoPoints;
+        else if (k == juce::KeyPress::rightKey) cursor = (cursor + 1) % tenet::kLfoPoints;
+        else if (k == juce::KeyPress::upKey) set(cursor, juce::jmin(1.0f, v + 0.1f));
+        else if (k == juce::KeyPress::downKey) set(cursor, juce::jmax(-1.0f, v - 0.1f));
+        else return false;
+        repaint(); return true;
+    }
+    void focusGained(FocusChangeType) override { repaint(); }
+    void focusLost(FocusChangeType) override { repaint(); }
 private:
-    TenetProcessor& proc;
+    bool drawn() const { return tenet::lfoIsDrawn((int) proc.raw(tenet::lfoParam(lfo, tenet::lShape))->load()); }
+    juce::Rectangle<float> area() const { return getLocalBounds().toFloat().reduced(8.0f, 6.0f); }
+    float colW() const { return area().getWidth() / (float) tenet::kLfoPoints; }
+    float colX(int i) const { return area().getX() + colW() * (float) i; }
+    // When each point comes, in order. True if any has been moved off the even spacing.
+    bool times(float* out) const { float raw[tenet::kLfoPoints]; for (int i = 0; i < tenet::kLfoPoints; ++i) raw[i] = proc.raw(tenet::lfoTimeParam(lfo, i))->load(); return tenet::lfoTimes(raw, out); }
+    // A point stays between its neighbours.
+    void setTime(int i, float t) {
+        float ts[tenet::kLfoPoints]; times(ts);
+        const float v = juce::jlimit(i > 0 ? ts[i - 1] : 0.0f, i < tenet::kLfoPoints - 1 ? ts[i + 1] : 0.9999f, t);
+        if (!tenet::same(proc.raw(tenet::lfoTimeParam(lfo, i))->load(), v)) proc.setParam(tenet::lfoTimeParam(lfo, i), v);
+    }
+    // Steps are picked by their column, joined points by the nearest one.
+    int pointAt(float x) const {
+        const bool steps = (int) proc.raw(tenet::lfoParam(lfo, tenet::lShape))->load() == tenet::lsDrawStep; float ts[tenet::kLfoPoints];
+        if (!times(ts)) return juce::jlimit(0, tenet::kLfoPoints - 1, (int) std::floor((x - area().getX()) / colW() + (steps ? 0.0f : 0.5f)));
+        const float t = (x - area().getX()) / area().getWidth(); int best = 0;
+        for (int i = 0; i < tenet::kLfoPoints; ++i) if (steps ? ts[i] <= t : std::abs(ts[i] - t) < std::abs(ts[best] - t)) best = i;
+        return best;
+    }
+    void set(int i, float v) { if (!tenet::same(proc.raw(tenet::lfoPointParam(lfo, i))->load(), v)) proc.setParam(tenet::lfoPointParam(lfo, i), v); }
+    TenetProcessor& proc; int cursor = 0, last = -1, held = -1; float lastValue = 0; bool wasDrawn = false;
+};
+
+// The effects in the order the sound meets them. Drag a name along to move it; the arrow keys choose one and move it.
+class FxOrderView : public juce::Component, public juce::SettableTooltipClient {
+public:
+    explicit FxOrderView(TenetProcessor& p) : proc(p) { setTitle("Effect order"); setWantsKeyboardFocus(true); setMouseCursor(juce::MouseCursor::DraggingHandCursor); setTooltip("Drag a name to change the order of the effects. Distortion always comes first"); }
+    void tick() {
+        const int now = (int) proc.raw(tenet::pFxOrder)->load(); const uint32_t on = lit();
+        if (now != shown || on != shownOn) { shown = now; shownOn = on; repaint(); }
+    }
+    void paint(juce::Graphics& g) override {
+        const auto& lk = Look::of(*this); const auto& pal = lk.pal; const auto order = current(); const uint32_t on = lit();
+        g.setFont(lk.font(11.5f, 0)); g.setColour(pal.muted); g.drawText("Order", 0, 0, kLabel, getHeight(), juce::Justification::centredLeft, false);
+        for (int i = 0; i < tenet::kNumFx; ++i) {
+            const auto r = cell(i); const int unit = order[(size_t) i]; const bool picked = held == unit || (held < 0 && hasKeyboardFocus(false) && i == cursor);
+            if (picked) { g.setColour(pal.raised); g.fillRect(r); }
+            g.setFont(lk.font(11.5f, 1)); g.setColour(on >> unit & 1u ? pal.text : pal.muted.withAlpha(0.7f)); g.drawText(tenet::fxName(unit), r, juce::Justification::centred, false);
+            if (i > 0) { g.setColour(pal.line); g.fillRect(r.getX(), 3, 1, getHeight() - 6); }
+        }
+        focusRing(g, *this, getLocalBounds().toFloat().reduced(0.5f));
+    }
+    void mouseDown(const juce::MouseEvent& e) override { if (e.x < kLabel) return; cursor = at(e.x); held = current()[(size_t) cursor]; repaint(); }
+    void mouseDrag(const juce::MouseEvent& e) override { if (held >= 0) move(cursor, at(e.x)); }
+    void mouseUp(const juce::MouseEvent&) override { held = -1; repaint(); }
+    bool keyPressed(const juce::KeyPress& k) override {
+        const int by = k.isKeyCode(juce::KeyPress::leftKey) ? -1 : k.isKeyCode(juce::KeyPress::rightKey) ? 1 : 0;
+        if (by == 0) return false;
+        const int to = juce::jlimit(0, tenet::kNumFx - 1, cursor + by);
+        if (k.getModifiers().isShiftDown()) move(cursor, to); else cursor = to;
+        repaint(); return true;
+    }
+    void focusGained(FocusChangeType) override { repaint(); }
+    void focusLost(FocusChangeType) override { repaint(); }
+private:
+    static constexpr int kLabel = 42;
+    tenet::FxOrder current() const { return tenet::fxOrderAt((int) proc.raw(tenet::pFxOrder)->load()); }
+    uint32_t lit() const { auto on = [&](int p) { return proc.raw(p)->load() > 0.0f ? 1u : 0u; }; return on(tenet::pChOn) | on(tenet::pSquash) << 1 | on(tenet::pDlOn) << 2 | on(tenet::pRvOn) << 3; }
+    juce::Rectangle<int> cell(int i) const { const int w = (getWidth() - kLabel) / tenet::kNumFx; return {kLabel + i * w, 0, w, getHeight()}; }
+    int at(int x) const { return juce::jlimit(0, tenet::kNumFx - 1, (x - kLabel) / juce::jmax(1, (getWidth() - kLabel) / tenet::kNumFx)); }
+    void move(int from, int to) {
+        if (from == to) return;
+        auto o = current(); const int unit = o[(size_t) from];
+        for (int i = from; i != to; i += to > from ? 1 : -1) o[(size_t) i] = o[(size_t) (i + (to > from ? 1 : -1))];
+        o[(size_t) to] = unit; cursor = to; proc.setParam(tenet::pFxOrder, (float) tenet::fxOrderIndex(o)); repaint();
+    }
+    TenetProcessor& proc; int cursor = 0, held = -1, shown = -1; uint32_t shownOn = 99;
 };
 
 // Output waveform and peak meters for the header.
