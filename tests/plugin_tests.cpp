@@ -4,6 +4,9 @@
 #include <complex>
 using namespace tenet;
 
+#ifdef _MSC_VER
+ #pragma comment(linker, "/STACK:33554432") // main() holds dozens of whole processors as locals: more than Windows' 1 MB
+#endif
 static int failures = 0, checks = 0;
 #define CHECK(cond, ...) do { ++checks; if (!(cond)) { ++failures; std::printf("  FAIL: "); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
