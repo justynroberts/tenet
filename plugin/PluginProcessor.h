@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "../core/Engine.h"
 #include "../core/Presets.h"
+#include "../core/TableEdit.h"
 
 // One oscillator's wavetable. The message thread owns it; the audio thread only ever sees `live`.
 struct TableSlot {
@@ -50,7 +51,11 @@ public:
     juce::String tableName(int osc) const { const juce::ScopedLock sl(stateLock); return slots[osc].name; }
     bool tableIsUser(int osc) const { const juce::ScopedLock sl(stateLock); return slots[osc].user; }
     juce::String importWavetable(int osc, const juce::File& file); // returns an error message, empty on success
+    juce::String exportWavetable(int osc, const juce::File& file) const; // the same: empty on success
     void stepTable(int osc, int delta);
+    // For the wavetable page: the frames of an oscillator's table to work on, and the worked-on frames put in its place.
+    tenet::TableEdit tableForEdit(int osc) const;
+    void setEditedTable(int osc, const tenet::TableEdit& edit);
     juce::String patchName() const { const juce::ScopedLock sl(stateLock); return currentPatchName; }
     juce::StringArray userPatchNames() const;
     static juce::File userPatchFolder();
@@ -67,11 +72,21 @@ public:
     const tenet::Phrase* phrase() const { const auto& all = tenet::phrases(); const int i = (int) rawParams[(size_t) tenet::pPhrase]->load(); return i >= 1 && i <= (int) all.size() ? &all[(size_t) (i - 1)] : nullptr; }
     void selectTable(int osc, int index);
     std::atomic<bool> keepPattern{true}; // saved with the state
+    // MPE: one note per MIDI channel, each with its own bend (48 semitones, as controllers send it), pressure and slide.
+    // Saved with the state, and not changed by choosing a sound.
+    std::atomic<bool> mpe{false};
+    static constexpr float kMpeBendRange = 48.0f;
+    bool supportsMPE() const override { return true; }
+    tenet::ImportNote lastImport; // how the last imported file was read (message thread)
     std::atomic<bool> patternOwned{false}; // a pattern has run or been edited here; saved with the state
     std::atomic<int> uiPage{0};            // 0 sound, 1 pattern; lasts while the plugin is loaded
     std::atomic<float>* raw(int paramId) const { return rawParams[(size_t) paramId]; }
     juce::RangedAudioParameter* param(int paramId) const { return ranged[(size_t) paramId]; }
     void setParam(int paramId, float realValue);
+    // The matrix, one routing at a time. addRoute gives the slot it used, the one already there for the pair, or -1 when all are taken.
+    int addRoute(int src, int dst);
+    void removeRoute(int slot);
+    int findRoute(int src, int dst) const; // src msNone finds the last routing to dst; -1 when there is none
 
     // scope and meters, written by the audio thread
     static constexpr int kScopeSize = 4096;
@@ -98,6 +113,7 @@ private:
     int currentProgram = 0, lastPattern = 0;
     juce::String currentPatchName{"Init"};
     std::atomic<int> pendingProgram{-1};
+    bool mpeWas = false; // audio thread
 
     struct Retired { std::unique_ptr<tenet::Wavetable> wt; uint32_t block; };
     std::vector<Retired> retired;

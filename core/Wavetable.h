@@ -2,6 +2,7 @@
 #pragma once
 #include "Fft.h"
 #include "Params.h"
+#include "Resynth.h"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -286,10 +287,22 @@ inline bool parseWav(const uint8_t* b, size_t n, WavData& out, std::string& err)
     return true;
 }
 
+// How a file was read: as a table that was ready, or as a recording that had to be turned into one.
+struct ImportNote { bool fromAudio = false, pitched = false; float hz = 0; };
+
 // Split imported audio into 2048-sample frames. Returns the frame count.
-inline int framesFromSamples(const WavData& w, std::vector<float>& frames) {
+// A file that is already a table (it says so, or it is a whole number of 2048-sample frames) or one short cycle is taken
+// as it is. Anything else is a recording, and tableFromAudio() makes the frames.
+inline int framesFromSamples(const WavData& w, std::vector<float>& frames, ImportNote* note = nullptr) {
     const int N = Wavetable::kFrameSize;
     const size_t len = w.samples.size();
+    if (note) *note = ImportNote();
+    const bool saysTable = w.clmFrameSize >= 16 && w.clmFrameSize <= 8192 && len >= (size_t) w.clmFrameSize;
+    const bool wholeFrames = len % (size_t) N == 0 && len / (size_t) N <= (size_t) Wavetable::kMaxFrames;
+    if (!saysTable && !wholeFrames && len > 8192) {
+        AudioTable a = tableFromAudio(w.samples.data(), (int) std::min(len, (size_t) 1 << 26), w.sampleRate > 0 ? w.sampleRate : 48000);
+        if (a.count > 0) { frames = std::move(a.frames); if (note) { note->fromAudio = true; note->pitched = a.pitched; note->hz = a.hz; } return a.count; }
+    }
     int src = N;
     if (w.clmFrameSize >= 16 && w.clmFrameSize <= 8192 && len >= (size_t) w.clmFrameSize) src = w.clmFrameSize;
     else if (len % (size_t) N != 0) src = (int) std::min(len, (size_t) 1 << 20); // treat the whole file as one cycle
@@ -308,12 +321,28 @@ inline int framesFromSamples(const WavData& w, std::vector<float>& frames) {
     return count;
 }
 
-inline std::unique_ptr<Wavetable> wavetableFromWav(const uint8_t* bytes, size_t n, std::string name, std::string& err) {
+inline std::unique_ptr<Wavetable> wavetableFromWav(const uint8_t* bytes, size_t n, std::string name, std::string& err, ImportNote* note = nullptr) {
     WavData w;
     if (!parseWav(bytes, n, w, err)) return nullptr;
     std::vector<float> frames;
-    const int count = framesFromSamples(w, frames);
+    const int count = framesFromSamples(w, frames, note);
     return buildWavetable(frames, count, std::move(name));
+}
+
+// A table as a mono 32-bit float WAV, 2048 samples per frame, with the 'clm ' chunk wavetable synths look for.
+inline std::vector<uint8_t> encodeWavetable(const Wavetable& t) {
+    const std::string clm = "<!>2048 10000000 wavetable (Tenet)";
+    const uint32_t N = Wavetable::kFrameSize, dataLen = (uint32_t) t.numFrames * N * 4u, clmLen = (uint32_t) clm.size();
+    std::vector<uint8_t> o; o.reserve(64 + clm.size() + dataLen);
+    auto tag = [&](const char* s) { o.insert(o.end(), s, s + 4); };
+    auto p32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) o.push_back((uint8_t) (v >> (8 * i))); };
+    auto p16 = [&](uint32_t v) { o.push_back((uint8_t) v); o.push_back((uint8_t) (v >> 8)); };
+    tag("RIFF"); p32(4 + 24 + 8 + clmLen + (clmLen & 1u) + 8 + dataLen); tag("WAVE");
+    tag("fmt "); p32(16); p16(3); p16(1); p32(44100); p32(44100u * 4u); p16(4); p16(32);
+    tag("clm "); p32(clmLen); o.insert(o.end(), clm.begin(), clm.end()); if (clmLen & 1u) o.push_back(0);
+    tag("data"); p32(dataLen);
+    for (int f = 0; f < t.numFrames; ++f) { const float* s = t.frame(0, f); for (uint32_t i = 0; i < N; ++i) { uint32_t u; std::memcpy(&u, s + i, 4); p32(u); } }
+    return o;
 }
 
 // 16-bit stereo WAV writer for the offline tools and tests.

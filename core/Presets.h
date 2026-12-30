@@ -2,6 +2,7 @@
 // Master levels come from PresetLevels.inc, written by tools/patch_levels.
 #pragma once
 #include "MorePresets.h"
+#include "Filters.h"
 #include <string>
 
 namespace tenet {
@@ -62,7 +63,7 @@ inline const std::vector<Patch>& basePatches() {
         {"Acid Line", "Bass", {{"aPos", 0.667f}, {"aOct", -1}, {"voiceMode", 2}, {"glide", 0.06f}, {"fltCutoff", 180}, {"fltRes", 0.8f}, {"fltDrive", 0.35f}, {"env1A", 0.001f}, {"env1D", 0.3f}, {"env1S", 0.6f}, {"env1R", 0.08f},
             {"env2A", 0.001f}, {"env2D", 0.2f}, {"env2S", 0}, {"distOn", 1}, {"distDrive", 0.4f}, {"dlOn", 1}, {"dlMix", 0.15f}, {"dlDiv", 11},
             MM(1, msEnv2, mdCutoff, 0.45), MM(2, msVelocity, mdCutoff, 0.2), MM(3, msMacro1, mdCutoff, 0.4), MM(4, msMacro2, mdRes, -0.5), MM(5, msModWheel, mdCutoff, 0.3)}},
-        {"Reese Engine", "Bass", {{"aPos", 0.667f}, {"aOct", -1}, {"aFine", -14}, {"aUni", 2}, {"aDetune", 0.2f}, {"bOn", 1}, {"bPos", 0.667f}, {"bOct", -1}, {"bFine", 14}, {"bUni", 2}, {"bDetune", 0.2f}, {"bLevel", 0.7f},
+        {"Reese Engine", "Bass", {{"aPos", 0.667f}, {"aOct", -1}, {"aFine", -14}, {"aUni", 2}, {"aDetune", 0.2f}, {"aWidth", 0.25f}, {"bWidth", 0.25f}, {"bOn", 1}, {"bPos", 0.667f}, {"bOct", -1}, {"bFine", 14}, {"bUni", 2}, {"bDetune", 0.2f}, {"bLevel", 0.7f},
             {"voiceMode", 2}, {"glide", 0.04f}, {"fltCutoff", 700}, {"fltRes", 0.25f}, {"fltDrive", 0.3f}, {"env1A", 0.004f}, {"env1S", 1}, {"env1R", 0.15f}, {"lfo1Rate", 0.15f}, {"lfo1Retrig", 0}, {"distOn", 1}, {"distDrive", 0.3f},
             MM(1, msLfo1, mdCutoff, 0.12), MM(2, msMacro1, mdCutoff, 0.35), MM(3, msModWheel, mdCutoff, 0.3)}},
         {"Wobble Sweep", "Bass", {{"aTable", 2}, {"aPos", 0.3f}, {"aOct", -1}, {"subOn", 1}, {"subLevel", 0.6f}, {"voiceMode", 2}, {"fltCutoff", 600}, {"fltRes", 0.3f}, {"env1A", 0.003f}, {"env1S", 1}, {"env1R", 0.1f},
@@ -161,12 +162,112 @@ inline std::vector<Patch> buildPatches() {
     return all;
 }
 
+// A patch as a full list of settings. level: its master level from the calibration, or leave it out.
+inline void patchParams(const Patch& patch, float* params) {
+    for (int i = 0; i < kNumParams; ++i) params[i] = paramDef(i).def;
+    for (const auto& kv : patch.values) {
+        const int id = findParam(kv.first);
+        if (id >= 0) params[id] = std::clamp(kv.second, paramDef(id).min, paramDef(id).max);
+    }
+}
+
+// The last touches, the same for every patch. None of them changes how a patch sounds as it opens: they only see to it
+// that every control a player can reach does something.
+//  - A routing aimed at an effect that is switched off gets that effect switched on, with its mix at nothing.
+//  - One aimed at a Warp that is off gets Bend, which at nothing leaves the wave as it is.
+//  - One that cannot do anything (the filter while it is off, the detune of a single voice, the rate of a tempo-locked
+//    LFO) is taken out, and a macro left with nothing to do is given something.
+//  - A macro that pushes Position past the end it already sits at is turned round.
+//  - The mod wheel brings in oscillator C an octave up where C was not in use, and otherwise moves the filter.
+//  - Aftertouch brightens, or bends the wave where the filter is already open.
+//  - Slide (controller 74) moves Position, or Warp.
+inline void finishPatch(Patch& patch) {
+    if (std::string(patch.category) == "Init") return;
+    float p[kNumParams]; patchParams(patch, p);
+    auto set = [&](int id, float v) { patch.values.push_back({paramDef(id).id.c_str(), v}); p[id] = v; };
+    auto isOn = [&](int id) { return p[id] > 0.5f; };
+    auto live = [&](int s) { return (int) p[slotParam(s, sSrc)] != msNone && (int) p[slotParam(s, sDst)] != mdNone && !same(p[slotParam(s, sAmt)], 0.0f); };
+    auto uses = [&](int src, int dst) { for (int s = 0; s < kNumSlots; ++s) if (live(s) && (src < 0 || (int) p[slotParam(s, sSrc)] == src) && (dst < 0 || (int) p[slotParam(s, sDst)] == dst)) return true; return false; };
+    auto oscOf = [](int dst) { for (int o = 0; o < kNumOscs; ++o) if (dst >= oscDest(o) && dst < oscDest(o) + kOscDestCount) return o; return -1; };
+    // what has to be switched on, at nothing, for a routing to this destination to be heard
+    auto wake = [&](int dst) {
+        if ((dst == mdDlMix || dst == mdDlFeedback) && !isOn(pDlOn)) { set(pDlOn, 1); set(pDlMix, 0); }
+        if (dst == mdRvMix && !isOn(pRvOn)) { set(pRvOn, 1); set(pRvMix, 0); }
+        if (dst == mdChMix && !isOn(pChOn)) { set(pChOn, 1); set(pChMix, 0); }
+        const int o = oscOf(dst);
+        if (o >= 0 && dst - oscDest(o) == mdAWarp - mdAPitch && (int) p[oscParam(o, oWarpMode)] == wOff) { set(oscParam(o, oWarpMode), (float) wBend); set(oscParam(o, oWarp), 0); }
+    };
+    auto hopeless = [&](int dst) {
+        if ((dst == mdCutoff || dst == mdRes || dst == mdDrive || dst == mdMorph) && !isOn(pFltOn)) return true;
+        if (dst == mdRes && !usesResonance((int) p[pFltType])) return true;
+        if (dst == mdMorph && !isMorph((int) p[pFltType])) return true;
+        if ((dst == mdCutoff2 || dst == mdRes2) && !isOn(pFlt2On)) return true;
+        if (dst == mdRes2 && !usesResonance((int) p[pFlt2Type])) return true;
+        if (dst == mdSubLevel && !isOn(pSubOn)) return true;
+        if (dst == mdNoiseLevel && !isOn(pNoiseOn)) return true;
+        if (dst == mdDistDrive && !isOn(pDistOn)) return true;
+        for (int l = 0; l < kNumLfos; ++l) if (dst == mdLfo1Rate + l && (isOn(lfoParam(l, lSync)) || !uses(msLfo1 + l, -1))) return true;
+        const int o = oscOf(dst);
+        if (o >= 0 && !isOn(oscParam(o, oOn))) return true;
+        if (o >= 0 && dst - oscDest(o) == mdADetune - mdAPitch && p[oscParam(o, oUni)] < 1.5f) return true;
+        return false;
+    };
+    // Ocarina's frames are all but alike, so Position is no use to a macro there (what a patch already does with it stays)
+    auto flat = [&](int dst) { const int o = oscOf(dst); return o >= 0 && dst - oscDest(o) == mdAPos - mdAPitch && (int) p[oscParam(o, oTable)] == 52; };
+    auto macro = [&](int s) { return (int) p[slotParam(s, sSrc)] >= msMacro1 && (int) p[slotParam(s, sSrc)] <= msMacro4; };
+    auto route = [&](int src, int dst, float amt) {
+        if (const int o = oscOf(dst); o >= 0 && dst - oscDest(o) == mdAPos - mdAPitch) { const float pos = p[oscParam(o, oPos)]; if ((pos > 0.97f && amt > 0) || (pos < 0.03f && amt < 0)) amt = -amt; } // away from the end it sits at
+        for (int s = 0; s < kNumSlots; ++s) if (!live(s)) { wake(dst); set(slotParam(s, sSrc), (float) src); set(slotParam(s, sDst), (float) dst); set(slotParam(s, sAmt), amt); return true; }
+        return false;
+    };
+    for (int s = 0; s < kNumSlots; ++s) {
+        if (!live(s)) continue;
+        const int dst = (int) p[slotParam(s, sDst)];
+        if (hopeless(dst) || (flat(dst) && macro(s))) { set(slotParam(s, sSrc), 0); set(slotParam(s, sDst), 0); set(slotParam(s, sAmt), 0); continue; }
+        wake(dst);
+        // a macro pushing Position past the end it already sits at is turned round
+        const int o = oscOf(dst); const float amt = p[slotParam(s, sAmt)];
+        if (o >= 0 && dst - oscDest(o) == mdAPos - mdAPitch && macro(s)) {
+            const float pos = p[oscParam(o, oPos)];
+            if ((pos > 0.97f && amt > 0) || (pos < 0.03f && amt < 0)) set(slotParam(s, sAmt), -amt);
+        }
+    }
+    // The filter is opened from below and closed from above. Counting what velocity and the envelope already add,
+    // a patch near the top has nowhere left to open to.
+    float reach = paramDef(pFltCutoff).toNorm(p[pFltCutoff]);
+    for (int s = 0; s < kNumSlots; ++s) if (live(s) && (int) p[slotParam(s, sDst)] == mdCutoff && ((int) p[slotParam(s, sSrc)] == msVelocity || (int) p[slotParam(s, sSrc)] == msEnv2)) reach += std::max(0.0f, p[slotParam(s, sAmt)]) * 0.6f;
+    const bool filter = isOn(pFltOn) && !isClocked((int) p[pFltType]), low = reach < 0.72f;
+    struct Offer { int dst; bool can; float amt; };
+    auto give = [&](int src, std::initializer_list<Offer> offers) {
+        if (uses(src, -1)) return;
+        for (const auto& o : offers) if (o.can && !hopeless(o.dst) && !flat(o.dst) && !uses(-1, o.dst)) { route(src, o.dst, o.amt); return; }
+        for (const auto& o : offers) if (o.can && !hopeless(o.dst) && !flat(o.dst) && !uses(src, o.dst)) { route(src, o.dst, o.amt); return; } // shared with another source
+    };
+    for (int m = msMacro1; m <= msMacro4; ++m)
+        give(m, {{mdCutoff, filter, low ? 0.3f : -0.4f}, {mdRvMix, isOn(pRvOn), 0.4f}, {mdAPos, true, 0.4f}, {mdDlMix, isOn(pDlOn), 0.4f}, {mdRes, filter, 0.35f}, {mdADetune, true, 0.4f},
+                 {mdAWarp, true, 0.4f}, {mdChMix, true, 0.5f}, {mdDlMix, true, 0.35f}, {mdRvMix, true, 0.4f}, {mdDrive, filter, 0.5f}});
+    if (!isOn(oscParam(2, oOn)) && !uses(msModWheel, -1)) { // C waits, silent, an octave above A; the wheel brings it in
+        const std::string cat = patch.category; const float oct = p[oscParam(0, oOct)];
+        set(oscParam(2, oOn), 1); set(oscParam(2, oLevel), 0); set(oscParam(2, oTable), p[oscParam(0, oTable)]); set(oscParam(2, oPos), p[oscParam(0, oPos)]);
+        set(oscParam(2, oOct), oct < paramDef(oscParam(2, oOct)).max ? oct + 1.0f : oct - 1.0f); set(oscParam(2, oSemi), p[oscParam(0, oSemi)]); set(oscParam(2, oFine), 5);
+        set(oscParam(2, oUni), cat == "Pad" || cat == "Lead" ? 3.0f : 1.0f); set(oscParam(2, oDetune), 0.2f); set(oscParam(2, oWidth), 0.7f);
+        set(oscParam(2, oWarpMode), 0); set(oscParam(2, oWarp), 0); set(oscParam(2, oPan), 0); set(pCPlays, (float) paramDef(pCPlays).def); set(pCAlone, 0);
+        route(msModWheel, mdCLevel, 0.75f);
+    }
+    give(msModWheel, {{mdCutoff, filter, low ? 0.3f : -0.3f}, {mdAWarp, true, 0.4f}, {mdAPos, true, 0.3f}});
+    give(msAftertouch, {{mdCutoff, filter && low, 0.2f}, {mdAWarp, true, 0.3f}, {mdAPos, true, 0.25f}, {mdCutoff, filter, -0.2f}});
+    give(msSlide, {{mdAPos, true, 0.3f}, {mdAWarp, true, 0.3f}, {mdCutoff, filter, low ? 0.2f : -0.2f}}); // controller 74: per note on an MPE keyboard
+}
+
+// The patches as they are written, before finishPatch(). The tests hold the finished ones against these.
+inline const std::vector<Patch>& writtenPatches() { static const std::vector<Patch> p = buildPatches(); return p; }
+
 inline const std::vector<Patch>& factoryPatches();
 inline bool patchHasPattern(int index) {
     for (const auto& kv : factoryPatches()[(size_t) index].values) if (std::string(kv.first) == "arpOn" && kv.second > 0.5f) return true;
     return false;
 }
-inline const std::vector<Patch>& factoryPatches() { static const std::vector<Patch> p = buildPatches(); return p; }
+inline const std::vector<Patch>& factoryPatches() { static const std::vector<Patch> p = [] { auto all = writtenPatches(); for (auto& one : all) finishPatch(one); return all; }(); return p; }
 
 #undef MM
 #undef FX_SPACE
@@ -182,11 +283,7 @@ inline const std::vector<float>& patchMasterLevels() {
 inline void applyPatch(int index, float* params) {
     const auto& all = factoryPatches();
     index = std::clamp(index, 0, (int) all.size() - 1);
-    for (int i = 0; i < kNumParams; ++i) params[i] = paramDef(i).def;
-    for (const auto& kv : all[(size_t) index].values) {
-        const int id = findParam(kv.first);
-        if (id >= 0) params[id] = std::clamp(kv.second, paramDef(id).min, paramDef(id).max);
-    }
+    patchParams(all[(size_t) index], params);
     const auto& lv = patchMasterLevels();
     if ((size_t) index < lv.size()) params[pMaster] = lv[(size_t) index];
 }

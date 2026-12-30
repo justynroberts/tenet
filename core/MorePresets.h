@@ -24,14 +24,16 @@ inline const char* baseFor(const std::string& cat) {
 #undef SPACE
 
 inline int shortSource(const std::string& s) {
-    static const char* n[] = {"", "env1", "env2", "env3", "lfo1", "lfo2", "lfo3", "lfo4", "vel", "key", "rnd", "wheel", "touch", "bend", "m1", "m2", "m3", "m4"};
+    static const char* n[] = {"", "env1", "env2", "env3", "lfo1", "lfo2", "lfo3", "lfo4", "vel", "key", "rnd", "wheel", "touch", "bend", "m1", "m2", "m3", "m4", "slide"};
+    static_assert(sizeof(n) / sizeof(n[0]) == kNumModSources, "one short name per source");
     for (int i = 1; i < kNumModSources; ++i) if (s == n[i]) return i;
     return -1;
 }
 inline int shortDest(const std::string& s) {
     static const char* n[] = {"", "Apitch", "Apos", "Awarp", "Alev", "Apan", "Adet", "Abl", "Bpitch", "Bpos", "Bwarp", "Blev", "Bpan", "Bdet", "Bbl",
                               "sub", "noise", "cut", "res", "drv", "amp", "pan", "r1", "r2", "r3", "r4", "dist", "ch", "dl", "fb", "rv",
-                              "Cpitch", "Cpos", "Cwarp", "Clev", "Cpan", "Cdet", "Cbl"};
+                              "Cpitch", "Cpos", "Cwarp", "Clev", "Cpan", "Cdet", "Cbl", "morph", "cut2", "res2"};
+    static_assert(sizeof(n) / sizeof(n[0]) == kNumModDests, "one short name per destination");
     for (int i = 1; i < kNumModDests; ++i) if (s == n[i]) return i;
     return -1;
 }
@@ -393,7 +395,7 @@ inline const std::vector<ShortPatch>& shortPatches() {
         {"Growl and Ground", "Bass", "aOct=0 aTable=77 aPos=.5 bOn=1 bPos=0 bOct=-1 bLevel=.75 cOn=1 cPos=.667 cOct=0 cUni=2 cDetune=.16 cWidth=.25 cLevel=.4 lfo1Sync=1 lfo1Div=10 lfo1>Apos:.35 fltCutoff=480 fltRes=.25 distOn=1 distDrive=.3 env1S=.8"},
         {"Upright Shadow", "Bass", "aOct=0 aTable=32 aPos=.45 bOn=1 bTable=62 bPos=.35 bOct=0 bLevel=.45 cOn=1 cPos=.05 cOct=-1 cLevel=.6 fltCutoff=560 env1D=.8 env1S=.2 env1R=.14"},
         {"Rubber Floor", "Bass", "aOct=0 aTable=76 aPos=.35 bOn=1 bTable=47 bPos=.4 bOct=0 bLevel=.55 cOn=1 cPos=0 cOct=-1 cLevel=.7 fltCutoff=260 fltRes=.32 env2D=.14 env2>Apos:.25 distOn=1 distDrive=.15"},
-        {"Reese in Three", "Bass", "aUni=2 aDetune=.3 aWidth=.4 bOn=1 bTable=46 bPos=.5 bOct=-1 bFine=11 bLevel=.6 cOn=1 cTable=84 cPos=.4 cOct=-1 cFine=-11 cLevel=.6 voiceMode=2 glide=.05 env1S=1 env1R=.12 fltCutoff=620 env2>cut:-.4 lfo1Rate=.17 lfo1Retrig=0 lfo1>cut:.12"},
+        {"Reese in Three", "Bass", "aUni=2 aDetune=.3 aWidth=.12 bOn=1 bTable=46 bPos=.5 bOct=-1 bFine=11 bLevel=.6 cOn=1 cTable=84 cPos=.4 cOct=-1 cFine=-11 cLevel=.6 voiceMode=2 glide=.05 env1S=1 env1R=.12 fltCutoff=620 env2>cut:-.4 lfo1Rate=.17 lfo1Retrig=0 lfo1>cut:.12"},
         {"Pipe Dream Bass", "Bass", "aOct=0 aTable=53 aPos=.35 bOn=1 bTable=55 bPos=.4 bOct=0 bLevel=.5 cOn=1 cPos=0 cOct=-1 cLevel=.65 env1S=.9 env1R=.14 fltCutoff=560 env2>cut:-.2 lfo1Sync=1 lfo1Div=7 lfo1>Bpos:.3"},
         {"Slap Layer", "Bass", "aOct=0 aTable=16 aPos=.6 bOn=1 bTable=11 bPos=.7 bOct=0 bLevel=0 env3A=.001 env3D=.22 env3S=0 env3>Blev:1 cOn=1 cTable=48 cPos=.3 cOct=-1 cLevel=.55 fltCutoff=520 env1D=.6 env1S=.3 env1R=.1"},
         {"Kettle and Saw", "Bass", "aOct=0 aPos=.667 aUni=2 aDetune=.1 aWidth=.2 bOn=1 bTable=73 bPos=.4 bOct=0 bLevel=.6 cOn=1 cPos=0 cOct=-1 cLevel=.6 fltCutoff=280 fltRes=.24 env2D=.13 env1D=.4 env1S=.3"},
@@ -435,6 +437,37 @@ inline const std::vector<ShortPatch>& shortPatches() {
         {"Wide Gate Trio", "Pattern", "aUni=5 aDetune=.34 bOn=1 bTable=22 bPos=.4 bUni=3 bDetune=.2 bPan=-.4 bLevel=.85 cOn=1 cTable=53 cPos=.4 cOct=-1 cPan=.3 cLevel=.45 fltCutoff=3200 env2>cut:-.4 env1S=1 env1R=.08 rvMix=.32 @Three Three Two"},
         {"Clay Conversation", "Pattern", "aTable=72 aPos=.45 bOn=1 bTable=65 bPos=.45 bPan=-.3 bLevel=.5 cOn=1 cTable=52 cPos=.5 cPan=.3 cLevel=.7 cPlays=4 fltCutoff=1500 env1D=.5 env1R=.3 rvMix=.34 @Shuffle Walk"},
         {"Backwards Commuter", "Pattern", "aUni=4 aDetune=.3 bOn=1 bTable=75 bPos=.4 bOct=-1 bLevel=.65 cOn=1 cTable=11 cPos=.5 cLevel=.7 cPlays=2 fltCutoff=480 fltRes=.24 env1D=.42 dlMix=.26 @Down in Threes"},
+        // ---- 0.10: drawn LFOs, the newer filters, warps and distortion types ----
+        {"Clay Mouth", "Bass", "aTable=77 aPos=.5 aUni=2 aDetune=.1 aWidth=.2 fltType=9 fltCutoff=600 fltRes=.6 fltDrive=.4 env1S=1 lfo1Shape=9 lfo1Sync=1 lfo1Div=4 lfo1P1=-1 lfo1P2=-0.4 lfo1P3=0.3 lfo1P4=0.8 lfo1P5=1 lfo1P6=0.8 lfo1P7=0.2 lfo1P8=-0.3 lfo1P9=0.1 lfo1P10=0.6 lfo1P11=0.9 lfo1P12=0.4 lfo1P13=-0.2 lfo1P14=-0.7 lfo1P15=-1 lfo1P16=-1 env2>cut:-.4 vel>cut:-.1 lfo1>cut:.35 lfo1>Apos:.3 distOn=1 distType=1 distDrive=.4 squash=.6"},
+        {"Stutter Wobble", "Bass", "aPos=.667 aUni=3 aDetune=.12 aWidth=.2 subOn=1 subLevel=.6 fltType=7 fltCutoff=500 fltRes=.55 fltDrive=.3 env1S=1 lfo1Shape=8 lfo1Sync=1 lfo1Div=3 lfo1P1=1 lfo1P2=0.2 lfo1P3=-0.6 lfo1P4=-1 lfo1P5=0.6 lfo1P6=-0.2 lfo1P7=-1 lfo1P8=-1 lfo1P9=1 lfo1P10=0.5 lfo1P11=0 lfo1P12=-0.6 lfo1P13=0.8 lfo1P14=-1 lfo1P15=0.8 lfo1P16=-1 env2>cut:-.4 lfo1>cut:.32 distOn=1 distDrive=.35 squash=.4"},
+        {"Folded Iron", "Bass", "aPos=.1 bOn=1 bPos=.667 bLevel=.35 aWarpMode=7 aWarp=.2 env2>Awarp:.5 fltType=7 fltCutoff=900 fltRes=.35 distOn=1 distType=2 distDrive=.55 env1D=.5 env1S=.6 env1C=.3 squash=.35 eqLow=2"},
+        {"Turning Point", "Lead", "aWarpMode=10 aWarp=.2 aUni=5 aDetune=.3 bOn=1 bPos=.667 bOct=-1 bUni=3 bDetune=.2 bLevel=.4 lfo1Rate=.3 lfo1>Awarp:.3 squash=.3 eqHigh=1.5"},
+        {"Clean Sync", "Lead", "aWarpMode=12 aWarp=.2 aUni=3 aDetune=.2 voiceMode=2 glide=.05 env2A=.001 env2D=.9 env2S=.15 env2C=-.3 env2>Awarp:.6 fltType=7 fltCutoff=9500 fltRes=.2 distOn=1 distDrive=.25"},
+        {"Tuned Wire", "Pluck", "aPos=.667 aLevel=.35 noiseOn=1 noiseLevel=.75 noiseColor=.6 fltType=8 fltCutoff=261.63 fltKey=1 fltRes=.96 env1D=1.4 env1R=.8 env2>cut:-.52 vel>cut:-.12 m1>cut:-.3 m1>res:-.4"},
+        {"Falling Stairs", "Pluck", "aUni=4 aDetune=.25 bOn=1 bTable=4 bPos=.3 bOct=1 bLevel=.35 fltType=7 fltCutoff=900 fltRes=.4 env1D=1.1 env1C=-.2 lfo1Shape=7 lfo1Sync=1 lfo1Div=4 lfo1Once=1 lfo1P1=1 lfo1P2=0.7 lfo1P3=0.45 lfo1P4=0.25 lfo1P5=0.1 lfo1P6=-0.05 lfo1P7=-0.2 lfo1P8=-0.3 lfo1P9=-0.4 lfo1P10=-0.5 lfo1P11=-0.6 lfo1P12=-0.7 lfo1P13=-0.8 lfo1P14=-0.9 lfo1P15=-1 lfo1P16=-1 env2>cut:-.52 lfo1>cut:.3 lfo1>Apos:.2 dlMix=.3"},
+        {"Slow Vowels", "Pad", "aTable=22 aPos=.4 bOn=1 bPos=.667 bUni=4 bDetune=.3 bLevel=.4 fltType=9 fltCutoff=500 fltRes=.35 lfo2Shape=6 lfo2Rate=.18 lfo2Retrig=0 lfo2>cut:.35 env1H=.4 squash=.3"},
+        {"Drifting Notches", "Pad", "aUni=6 aDetune=.35 aPos=.667 bOn=1 bTable=2 bPos=.4 bOct=1 bLevel=.3 fltType=10 fltCutoff=900 fltRes=.7 lfo2Rate=.07 lfo2Retrig=0 lfo2>cut:.3 eqHigh=-1.5 rvMix=.45"},
+        {"Broken Gate", "FX", "aTable=7 aPos=.4 aUni=4 aDetune=.4 aWarpMode=11 aWarp=.5 bOn=1 bPos=.9 bOct=-1 bLevel=.5 fltType=11 fltCutoff=1200 fltRes=.6 lfo1Shape=7 lfo1Sync=1 lfo1Div=3 lfo1Retrig=0 lfo1P1=1 lfo1P2=1 lfo1P3=-1 lfo1P4=-1 lfo1P5=1 lfo1P6=-1 lfo1P7=-1 lfo1P8=1 lfo1P9=-1 lfo1P10=-1 lfo1P11=1 lfo1P12=1 lfo1P13=-1 lfo1P14=1 lfo1P15=-1 lfo1P16=-1 ampLevel=.6 lfo1>amp:.5 lfo2Rate=.2 lfo2>cut:.3 distOn=1 distType=4 distDrive=.35 squash=.3"},
+        // ---- 0.11: the morphing filter, the hollow comb, Ring and Reduce, 16 voices, and LFO points moved in time ----
+        {"Morphing Tide", "Pad", "aTable=44 aUni=7 aDetune=.32 bOn=1 bTable=43 bPos=.5 bOct=1 bUni=3 bLevel=.3 fltType=15 fltCutoff=1300 fltRes=.3 fltMorph=.1 lfo2Rate=.07 lfo2Retrig=0 lfo2>morph:.55 m1>cut:.4 m1>morph:.5 squash=.2"},
+        {"Hinge", "Bass", "aUni=2 aDetune=.1 aWidth=.2 subOn=1 subLevel=.55 fltType=14 fltCutoff=380 fltRes=.4 env1S=.8 env2D=.3 env2>cut:-.15 env2>morph:.45 m3>Apos:-.4 m3>morph:.6 m2>drv:-.5 m2>res:.4 squash=.3"},
+        {"Sixteen Suns", "Lead", "aUni=16 aDetune=.42 aWidth=1 bOn=1 bPos=.667 bOct=-1 bUni=5 bDetune=.3 bLevel=.45 fltType=12 fltCutoff=7500 env1A=.01 env1R=.45 squash=.3 eqHigh=1.5 rvMix=.3"},
+        {"Great Wall", "Pad", "aTable=44 aPos=.6 aUni=16 aDetune=.5 aWidth=1 bOn=1 bTable=46 bPos=.5 bOct=1 bUni=9 bDetune=.4 bLevel=.3 cOn=1 cTable=84 cPos=.4 cOct=-1 cUni=5 cDetune=.25 cLevel=.4 fltType=12 fltCutoff=3800 env1A=1.2 lfo1>Cpos:.25 squash=.25"},
+        {"Bottle Pipe", "Pluck", "aPos=.667 aLevel=.3 noiseOn=1 noiseLevel=.75 noiseColor=.45 fltType=16 fltCutoff=261.63 fltKey=1 fltRes=.95 env1D=1.6 env1R=.7 env2>cut:-.52 vel>cut:-.12 m1>cut:-.3 m1>res:-.4"},
+        {"Struck Bronze", "Keys", "aTable=36 aPos=.3 bOn=1 bTable=4 bPos=.4 bOct=1 bLevel=.25 fltType=17 fltCutoff=733 fltKey=1 fltRes=.45 env1D=2.2 env1S=0 env1R=1.6 vel>cut:-.15 m1>cut:.4 m1>res:.4 rvMix=.35"},
+        {"Low Resolution", "Lead", "aTable=26 aPos=.5 aUni=2 aDetune=.1 fltType=18 fltCutoff=6000 env2A=.001 env2D=.6 env2S=.3 env2>cut:.25 wheel>cut:.3 m1>cut:.1 voiceMode=2 glide=.04 dlMix=.25"},
+        {"Limping Gate", "Pad", "aTable=46 aPos=.5 aUni=6 aDetune=.3 bOn=1 bPos=.667 bOct=-1 bUni=3 bLevel=.4 fltCutoff=3200 env1A=.05 env1R=.6 lfo2Shape=7 lfo2Sync=1 lfo2Div=3 lfo2Retrig=0 lfo2P1=1 lfo2P2=-1 lfo2P3=1 lfo2P4=-1 lfo2P5=1 lfo2P6=-1 lfo2P7=1 lfo2P8=-1 lfo2P9=1 lfo2P10=-1 lfo2P11=1 lfo2P12=-1 lfo2P13=1 lfo2P14=-1 lfo2P15=1 lfo2P16=-1 lfo2T2=0.0830 lfo2T4=0.2080 lfo2T6=0.3330 lfo2T8=0.4580 lfo2T10=0.5830 lfo2T12=0.7080 lfo2T14=0.8330 lfo2T16=0.9580 lfo2>amp:.5 lfo2>cut:.18"},
+        {"Late Bloomer", "Pad", "aTable=25 aPos=.2 aUni=5 bOn=1 bTable=36 bPos=.5 bOct=1 bLevel=.3 fltCutoff=2400 fltKey=.5 fltRes=.25 lfo2Shape=9 lfo2Once=1 lfo2Rate=.22 lfo2P1=-.5 lfo2P2=-.5 lfo2P3=.2 lfo2P4=1 lfo2P5=.4 lfo2P6=.4 lfo2P7=.4 lfo2P8=.4 lfo2P9=.4 lfo2P10=.4 lfo2P11=.4 lfo2P12=.4 lfo2P13=.4 lfo2P14=.4 lfo2P15=.4 lfo2P16=.4 lfo2T2=.3 lfo2T3=.45 lfo2T4=.5 lfo2T5=.7 lfo2T6=.75 lfo2T7=.8 lfo2T8=.85 lfo2T9=.9 lfo2>cut:.4 lfo2>Apos:.4"},
+        {"Three Hands", "Keys", "aTable=10 aPos=.4 bOn=1 bTable=67 bPos=.4 bOct=1 bLevel=.3 cOn=1 cTable=57 cPos=.5 cOct=-1 cLevel=.35 fltType=12 fltCutoff=5200 env1D=1.8 vel>Clev:.3"},
+        {"Gull Wing", "FX", "aTable=30 aPos=.5 aUni=5 aDetune=.4 fltOn=1 fltType=15 fltCutoff=1800 fltRes=.6 fltMorph=.5 lfo1Rate=.2 lfo1Retrig=0 lfo1>morph:.5 lfo2Rate=.13 lfo2Retrig=0 lfo2>cut:.3 lfo2>Apos:.4 m1>cut:.4 m1>morph:.4"},
+        {"Sheet Lightning", "Lead", "aTable=46 aPos=.5 aUni=16 aDetune=.3 aWidth=1 fltType=14 fltCutoff=2400 fltRes=.35 fltMorph=.15 env2A=.001 env2D=.5 env2S=.2 env2>morph:.35 wheel>cut:.3 wheel>morph:.6 squash=.3 distOn=1 distDrive=.2"},
+        // ---- 0.12: two filters ----
+        {"Two Doors", "Pad", "aTable=44 aUni=6 aDetune=.3 bOn=1 bTable=46 bPos=.5 bOct=1 bUni=3 bLevel=.3 fltCutoff=700 fltRes=.25 flt2On=1 flt2Type=5 flt2Cutoff=2600 flt2Res=.3 fltRoute=1 lfo2Rate=.09 lfo2Retrig=0 lfo2>cut:.22 lfo2>cut2:-.18 m1>cut:.4 m1>cut2:-.35 squash=.2"},
+        {"Tight Jacket", "Bass", "aUni=2 aDetune=.12 aWidth=.2 bOn=1 bTable=46 bPos=.5 bLevel=.5 fltCutoff=300 fltRes=.3 fltDrive=.3 flt2On=1 flt2Type=4 flt2Cutoff=235 flt2Res=.45 flt2Key=1"},
+        {"Second Mouth", "Lead", "aTable=22 aPos=.4 aUni=3 aDetune=.15 fltType=9 fltCutoff=700 fltRes=.4 flt2On=1 flt2Type=2 flt2Cutoff=2400 flt2Res=.5 fltRoute=1 lfo1Rate=.25 lfo1>cut:.2 slide>cut2:.4 touch>cut:.25 voiceMode=2 glide=.05"},
+        {"Damped String", "Pluck", "aPos=.667 aLevel=.3 noiseOn=1 noiseLevel=.75 noiseColor=.6 fltType=8 fltCutoff=261.63 fltKey=1 fltRes=.96 flt2On=1 flt2Type=0 flt2Cutoff=3200 flt2Key=.6 env1D=1.6 env1R=.8 env2>cut:-.52 vel>cut:-.12 m1>cut:-.3 env2>cut2:.3 vel>cut2:.25 m1>cut2:.4"},
+        {"Slow Scissors", "Pad", "aTable=25 aPos=.4 aUni=5 bOn=1 bTable=2 bPos=.5 bOct=-1 bLevel=.4 fltCutoff=1800 fltRes=.2 flt2On=1 flt2Type=4 flt2Cutoff=900 flt2Res=.2 fltRoute=1 lfo2Shape=1 lfo2Rate=.06 lfo2Retrig=0 lfo2>cut:-.3 lfo2>cut2:.3"},
+        {"Glass Ladder", "Keys", "aTable=10 aPos=.5 bOn=1 bTable=64 bPos=.4 bOct=1 bLevel=.3 fltType=7 fltCutoff=2200 fltRes=.35 fltDrive=.2 flt2On=1 flt2Type=11 flt2Cutoff=3200 flt2Res=.5 flt2Key=.5 env2>cut:.3 vel>cut2:.2"},
     };
     return p;
 }

@@ -1,10 +1,12 @@
 // Tenet parameter table. Every parameter is defined once here; the JUCE layout,
 // the modulation destinations and the factory patches are all derived from it.
 #pragma once
+#include <array>
 #include <cmath>
 #include <string>
 #include <vector>
 #include <algorithm>
+#include "Dsp.h"
 #include "Phrases.h"
 
 namespace tenet {
@@ -14,7 +16,7 @@ constexpr int kNumEnvs = 3;
 constexpr int kNumLfos = 4;
 constexpr int kNumMacros = 4;
 constexpr int kNumSlots = 16;
-constexpr int kMaxUnison = 8;
+constexpr int kMaxUnison = 16; // 8 until 0.11
 constexpr int kMaxVoices = 16;
 constexpr int kArpSteps = 16;
 constexpr int kArpRungs = 8;
@@ -53,18 +55,33 @@ enum ParamId : int {
     pPhrase, pPhraseKey,
     // Added in 0.8: how far above your lowest note a pattern may climb.
     pReach,
+    // Added in 0.10: envelope hold and curve, one-shot and drawn LFOs, distortion types, multiband squash and tone.
+    pEnvXBase,
+    pLfoXBase = pEnvXBase + kNumEnvs * 2,
+    pDistType = pLfoXBase + kNumLfos * (1 + kLfoPoints), pSquash, pEqLow, pEqHigh, pNoiseType, pFxOrder,
+    // Added in 0.11: where a morphing filter sits between low, band and high, and when each drawn LFO point comes.
+    pFltMorph,
+    pLfoTimeBase,
+    // Added in 0.12: a second filter, after the first or beside it.
+    pFlt2On = pLfoTimeBase + kNumLfos * kLfoPoints, pFlt2Type, pFlt2Cutoff, pFlt2Res, pFlt2Key, pFlt2Morph, pFltRoute,
     kNumParams
 };
 
 inline int oscParam(int osc, int which) { return (osc < 2 ? pOscBase + osc * kOscParamCount : pOscCBase) + which; }
 inline int envParam(int env, int which) { return pEnvBase + env * kEnvParamCount + which; }
 inline int lfoParam(int lfo, int which) { return pLfoBase + lfo * kLfoParamCount + which; }
+inline int envHoldParam(int env) { return pEnvXBase + env * 2; }
+inline int envCurveParam(int env) { return pEnvXBase + env * 2 + 1; }
+inline int lfoOnceParam(int lfo) { return pLfoXBase + lfo * (1 + kLfoPoints); }
+inline int lfoPointParam(int lfo, int point) { return lfoOnceParam(lfo) + 1 + point; } // the points of one LFO sit side by side
+inline int lfoTimeParam(int lfo, int point) { return pLfoTimeBase + lfo * kLfoPoints + point; }
 inline int slotParam(int slot, int which) { return pSlotBase + slot * kSlotParamCount + which; }
 inline int stepParam(int step, int which) { return pStepBase + step * kStepParamCount + which; }
 
 // ---- modulation sources and destinations --------------------------------
 enum ModSource { msNone, msEnv1, msEnv2, msEnv3, msLfo1, msLfo2, msLfo3, msLfo4, msVelocity, msKeyTrack,
                  msRandom, msModWheel, msAftertouch, msPitchBend, msMacro1, msMacro2, msMacro3, msMacro4,
+                 msSlide, // 0.12: controller 74, per note with MPE
                  kNumModSources };
 inline bool isGlobalSource(int s) { return s >= msModWheel || (s >= msLfo1 && s <= msLfo4); }
 
@@ -76,32 +93,86 @@ enum ModDest { mdNone,
                mdFirstGlobal,
                mdDistDrive = mdFirstGlobal, mdChMix, mdDlMix, mdDlFeedback, mdRvMix,
                mdCPitch, mdCPos, mdCWarp, mdCLevel, mdCPan, mdCDetune, mdCBlend, // per voice, like A and B; at the end so saved routings keep their number
+               mdMorph, // 0.11
+               mdCutoff2, mdRes2, // 0.12
                kNumModDests };
 constexpr int kOscDestCount = 7; // per-oscillator destinations, in the order above
 inline int oscDest(int osc) { return osc == 0 ? mdAPitch : osc == 1 ? mdBPitch : mdCPitch; }
 inline bool isGlobalDest(int d) { return d >= mdFirstGlobal && d <= mdRvMix; }
+// The effects are shared by all the notes, so nothing that differs from note to note can move them.
+inline bool canRoute(int src, int dst) { return src > msNone && src < kNumModSources && dst > mdNone && dst < kNumModDests && (isGlobalSource(src) || !isGlobalDest(dst)); }
 constexpr float kPitchModRange = 48.0f; // semitones at 100%
 
 // ---- choice lists --------------------------------------------------------
-enum WarpMode { wOff, wBend, wSync, wFm1, wFm2, wRing1, wRing2 };
+enum WarpMode { wOff, wBend, wSync, wFm1, wFm2, wRing1, wRing2, wBendOut, wSqueeze, wSkew, wMirror, wStepped, wSoftSync };
 inline const std::vector<std::string>& warpModeNames(int osc) {
-    static const std::vector<std::string> v[kNumOscs] = {{"Off", "Bend", "Sync", "FM B", "FM C", "Ring B", "Ring C"},
-                                                         {"Off", "Bend", "Sync", "FM A", "FM C", "Ring A", "Ring C"},
-                                                         {"Off", "Bend", "Sync", "FM A", "FM B", "Ring A", "Ring B"}};
+    static const std::vector<std::string> v[kNumOscs] = {{"Off", "Bend", "Sync", "FM B", "FM C", "Ring B", "Ring C", "Bend out", "Squeeze", "Skew", "Mirror", "Stepped", "Soft sync"},
+                                                         {"Off", "Bend", "Sync", "FM A", "FM C", "Ring A", "Ring C", "Bend out", "Squeeze", "Skew", "Mirror", "Stepped", "Soft sync"},
+                                                         {"Off", "Bend", "Sync", "FM A", "FM B", "Ring A", "Ring B", "Bend out", "Squeeze", "Skew", "Mirror", "Stepped", "Soft sync"}};
     return v[osc];
 }
 // The oscillator that modulates this one in a given warp mode, or -1.
 inline int modulatorOf(int osc, int warpMode) {
-    if (warpMode < wFm1) return -1;
+    if (warpMode < wFm1 || warpMode > wRing2) return -1;
     const bool second = warpMode == wFm2 || warpMode == wRing2;
     return second ? (osc == 2 ? 1 : 2) : (osc == 0 ? 1 : 0);
+}
+// Reads the cycle at another place: phase in and out are 0..1, w is the warp amount. Shared with the window.
+// k is warpCurve() of the same amount: the slow part, worked out once for all the unison voices.
+inline float warpCurve(int mode, float w) { return mode == wBend ? std::exp2(3.0f * w) : mode == wBendOut ? std::exp2(-3.0f * w) : mode == wStepped ? std::exp2(7.0f - 5.0f * w) : 0.0f; }
+inline float warpPhase(int mode, float p, float w, float k) {
+    switch (mode) {
+        case wBend: case wBendOut: return p / (p + k * (1.0f - p));
+        case wSync: case wSoftSync: p *= 1.0f + 7.0f * w; return p - (float) (int) p;
+        case wSqueeze: return std::min(1.0f, p / (1.0f - 0.875f * w));                                          // the whole cycle early, then rest
+        case wSkew: { const float b = 0.5f * (1.0f - 0.875f * w); return p < b ? 0.5f * p / b : 0.5f + 0.5f * (p - b) / (1.0f - b); } // first half short, second long
+        case wMirror: { const float m = 0.5f + 0.375f * w; return p < m ? p / m : (1.0f - p) / (1.0f - m); }    // there and back; warp moves the turn
+        case wStepped: return w < 0.001f ? p : std::floor(p * k) / k;
+        default: return p;
+    }
+}
+inline float warpPhase(int mode, float p, float w) { return warpPhase(mode, p, w, warpCurve(mode, w)); }
+// Soft sync fades each cycle at its ends, so the restart does not click.
+inline float warpLevel(int mode, float p, float w) { return mode == wSoftSync ? 1.0f - std::min(1.0f, 4.0f * w) * (1.0f - 4.0f * p * (1.0f - p)) : 1.0f; }
+// How much brighter a warp makes the cycle, which picks a duller mip for it.
+inline double warpBandwidth(int mode, float w) {
+    switch (mode) {
+        case wSync: case wSoftSync: return 1.0 + 7.0 * w;
+        case wBend: case wBendOut: return std::exp2(3.0 * w);
+        case wSqueeze: case wSkew: return 1.0 / (1.0 - 0.875 * (double) w);
+        case wMirror: return 1.0 / (0.5 - 0.375 * (double) w);
+        default: return 1.0;
+    }
 }
 // Which of the pattern's notes oscillator C joins.
 enum CPlays { cpEvery, cpAccents, cpNotAccents, cpOffbeats, cpThirds, cpTresillo, cpRests };
 inline const std::vector<std::string>& cPlaysNames() { static const std::vector<std::string> v{"Every note", "Accents", "Not accents", "Off-beats", "Every 3rd", "3-3-2", "In the rests"}; return v; }
 inline const std::vector<std::string>& subShapeNames() { static const std::vector<std::string> v{"Sine", "Triangle", "Square"}; return v; }
-inline const std::vector<std::string>& filterTypeNames() { static const std::vector<std::string> v{"LP 12", "LP 24", "BP 12", "BP 24", "HP 12", "HP 24", "Notch"}; return v; }
-inline const std::vector<std::string>& lfoShapeNames() { static const std::vector<std::string> v{"Sine", "Triangle", "Saw up", "Saw down", "Square", "S&H", "Smooth"}; return v; }
+inline const std::vector<std::string>& filterRouteNames() { static const std::vector<std::string> v{"Series", "Parallel"}; return v; }
+inline const std::vector<std::string>& filterTypeNames() { static const std::vector<std::string> v{"LP 12", "LP 24", "BP 12", "BP 24", "HP 12", "HP 24", "Notch", "Ladder", "Comb", "Vowel", "Phaser", "Peak",
+                                                                                                              "LP 6", "HP 6", "Morph 12", "Morph 24", "Comb -", "Ring", "Reduce"}; return v; }
+inline const std::vector<std::string>& lfoShapeNames() { static const std::vector<std::string> v{"Sine", "Triangle", "Saw up", "Saw down", "Square", "S&H", "Smooth", "Draw step", "Draw line", "Draw curve"}; return v; }
+// The effects after the distortion, in any order. An order is a number: 0 is the one Tenet always had.
+enum FxUnit { fxChorus, fxSquash, fxDelay, fxReverb, kNumFx };
+inline const char* fxName(int unit) { static const char* n[] = {"Chorus", "Squash", "Delay", "Reverb"}; return n[unit]; }
+using FxOrder = std::array<int, kNumFx>;
+inline FxOrder fxOrderAt(int index) {
+    int left[kNumFx] = {0, 1, 2, 3}, block = 6; FxOrder o{}; index = std::clamp(index, 0, 23);
+    for (int i = 0; i < kNumFx; ++i) {
+        const int k = index / block; index %= block; o[(size_t) i] = left[k];
+        for (int j = k; j < kNumFx - 1 - i; ++j) left[j] = left[j + 1];
+        if (i < kNumFx - 1) block /= std::max(1, kNumFx - 1 - i);
+    }
+    return o;
+}
+inline int fxOrderIndex(const FxOrder& o) { for (int i = 0; i < 24; ++i) if (fxOrderAt(i) == o) return i; return 0; }
+inline const std::vector<std::string>& fxOrderNames() {
+    static const std::vector<std::string> v = [] { std::vector<std::string> n; for (int i = 0; i < 24; ++i) { std::string s; for (int u : fxOrderAt(i)) s += (s.empty() ? "" : ", ") + std::string(fxName(u)); n.push_back(s); } return n; }();
+    return v;
+}
+enum NoiseType { ntWhite, ntCrackle, ntDigital, ntWind };
+inline const std::vector<std::string>& noiseTypeNames() { static const std::vector<std::string> v{"White", "Crackle", "Digital", "Wind"}; return v; }
+inline const std::vector<std::string>& distTypeNames() { static const std::vector<std::string> v{"Soft", "Hard", "Fold", "Sine", "Crush"}; return v; }
 inline const std::vector<std::string>& voiceModeNames() { static const std::vector<std::string> v{"Poly", "Mono", "Legato"}; return v; }
 inline const std::vector<std::string>& divisionNames() {
     static const std::vector<std::string> v{"8 bars", "4 bars", "2 bars", "1 bar", "1/2", "1/2 D", "1/2 T", "1/4", "1/4 D", "1/4 T",
@@ -150,7 +221,7 @@ inline const char* tableGroup(int i) {
 }
 inline const std::vector<std::string>& modSourceNames() {
     static const std::vector<std::string> v{"None", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Velocity", "Key track",
-                                            "Random", "Mod wheel", "Aftertouch", "Pitch bend", "Macro 1", "Macro 2", "Macro 3", "Macro 4"};
+                                            "Random", "Mod wheel", "Aftertouch", "Pitch bend", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Slide"};
     return v;
 }
 inline const std::vector<std::string>& modDestNames() {
@@ -160,7 +231,8 @@ inline const std::vector<std::string>& modDestNames() {
         "Sub level", "Noise level", "Cutoff", "Resonance", "Drive", "Amp level", "Amp pan",
         "LFO 1 rate", "LFO 2 rate", "LFO 3 rate", "LFO 4 rate",
         "Dist drive", "Chorus mix", "Delay mix", "Delay feedback", "Reverb mix",
-        "C pitch", "C position", "C warp", "C level", "C pan", "C detune", "C blend"};
+        "C pitch", "C position", "C warp", "C level", "C pan", "C detune", "C blend", "Filter morph",
+        "Filter 2 cutoff", "Filter 2 resonance"};
     return v;
 }
 
@@ -304,6 +376,33 @@ inline std::vector<ParamDef> build() {
     d[pArpRise] = I("arpRise", "Pattern rise", 0, 8, 0, "bars");
     d[pPhrase] = I("arpPhrase", "Pattern sequence", 0, kMaxPhrases, 0);
     d[pPhraseKey] = C("arpPhraseKey", "Pattern key", phraseKeyNames(), kKeyFromChord);
+    for (int e = 0; e < kNumEnvs; ++e) {
+        const std::string k = "env" + std::to_string(e + 1), n = "Env " + std::to_string(e + 1) + " ";
+        d[(size_t) envHoldParam(e)] = F(k + "H", n + "hold", 0.0005f, 20, 0.0005f, "s", Skew::Log);
+        d[(size_t) envCurveParam(e)] = F(k + "C", n + "curve", -1, 1, 0);
+    }
+    for (int l = 0; l < kNumLfos; ++l) {
+        const std::string k = "lfo" + std::to_string(l + 1), n = "LFO " + std::to_string(l + 1) + " ";
+        d[(size_t) lfoOnceParam(l)] = B(k + "Once", n + "once", false);
+        for (int i = 0; i < kLfoPoints; ++i) // a drawing starts out as a sine
+            d[(size_t) lfoPointParam(l, i)] = F(k + "P" + std::to_string(i + 1), n + "point " + std::to_string(i + 1), -1, 1, std::round(100.0f * std::sin(2.0f * kPi * (float) i / (float) kLfoPoints)) / 100.0f);
+    }
+    d[pFltMorph] = F("fltMorph", "Filter morph", 0, 1, 0, "%");
+    d[pFlt2On] = B("flt2On", "Filter 2 on", false);
+    d[pFlt2Type] = C("flt2Type", "Filter 2 type", filterTypeNames(), 4);
+    d[pFlt2Cutoff] = F("flt2Cutoff", "Filter 2 cutoff", 20, 20000, 200, "Hz", Skew::Log);
+    d[pFlt2Res] = F("flt2Res", "Filter 2 resonance", 0, 1, 0.1f, "%");
+    d[pFlt2Key] = F("flt2Key", "Filter 2 key track", 0, 1, 0, "%");
+    d[pFlt2Morph] = F("flt2Morph", "Filter 2 morph", 0, 1, 0, "%");
+    d[pFltRoute] = C("fltRoute", "Filter routing", filterRouteNames(), 0);
+    for (int l = 0; l < kNumLfos; ++l) for (int i = 0; i < kLfoPoints; ++i)
+        d[(size_t) lfoTimeParam(l, i)] = F("lfo" + std::to_string(l + 1) + "T" + std::to_string(i + 1), "LFO " + std::to_string(l + 1) + " point " + std::to_string(i + 1) + " time", 0, 1, lfoGridTime(i));
+    d[pDistType] = C("distType", "Distortion type", distTypeNames(), 0);
+    d[pNoiseType] = C("noiseType", "Noise type", noiseTypeNames(), 0);
+    d[pFxOrder] = C("fxOrder", "Effect order", fxOrderNames(), 0);
+    d[pSquash] = F("squash", "Squash", 0, 1, 0, "%");
+    d[pEqLow] = F("eqLow", "Low tone", -12, 12, 0, "dB");
+    d[pEqHigh] = F("eqHigh", "High tone", -12, 12, 0, "dB");
     d[pReach] = C("arpReach", "Pattern range", reachNames(), 2);
     // default grid: a rolling 16th figure over the held chord, accent on each beat
     static const int roll[kArpSteps] = {1, 3, 2, 3, 1, 4, 2, 4, 1, 3, 2, 3, 2, 5, 3, 4};
@@ -340,6 +439,8 @@ inline int destParam(int dest) {
         case mdLfo3Rate: return lfoParam(2, lRate); case mdLfo4Rate: return lfoParam(3, lRate);
         case mdDistDrive: return pDistDrive; case mdChMix: return pChMix;      case mdDlMix: return pDlMix;
         case mdDlFeedback: return pDlFeedback; case mdRvMix: return pRvMix;
+        case mdMorph: return pFltMorph;
+        case mdCutoff2: return pFlt2Cutoff;  case mdRes2: return pFlt2Res;
         default: return -1;
     }
 }

@@ -7,7 +7,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout TenetProcessor::createLayout
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     for (int i = 0; i < kNumParams; ++i) {
         const ParamDef& d = paramDef(i);
-        const juce::ParameterID pid(d.id, i >= pReach ? 4 : i >= pPhrase ? 3 : i >= pOscCBase ? 2 : 1); // the version a parameter arrived in, which Audio Units order by
+        const juce::ParameterID pid(d.id, i >= pEnvXBase ? 5 : i >= pReach ? 4 : i >= pPhrase ? 3 : i >= pOscCBase ? 2 : 1); // the version a parameter arrived in, which Audio Units order by
         switch (d.kind) {
             case Kind::Bool: layout.add(std::make_unique<juce::AudioParameterBool>(pid, d.name, d.def > 0.5f)); break;
             case Kind::Int: layout.add(std::make_unique<juce::AudioParameterInt>(pid, d.name, (int) d.min, (int) d.max, (int) d.def, juce::AudioParameterIntAttributes().withLabel(d.unit))); break;
@@ -20,10 +20,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout TenetProcessor::createLayout
                     [i](float, float, float n) { return paramDef(i).fromNorm(n); },
                     [i](float, float, float v) { return paramDef(i).toNorm(v); });
                 const juce::String unit(d.unit);
-                auto attrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction([unit](float v, int) {
+                auto attrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction([unit, hold = i >= pEnvXBase && i < pLfoXBase && unit == "s"](float v, int) {
+                    if (hold && v <= Envelope::kNoHold) return juce::String("Off");
                     if (unit == "%") return juce::String(juce::roundToInt(v * 100.0f)) + " %";
-                    if (unit == "Hz") return v >= 1000.0f ? juce::String(v / 1000.0f, 2) + " kHz" : juce::String(v, v < 10.0f ? 2 : 0) + " Hz";
-                    if (unit == "s") return v < 1.0f ? juce::String(v * 1000.0f, v < 0.01f ? 1 : 0) + " ms" : juce::String(v, 2) + " s";
+                    if (unit == "Hz") return v >= 1000.0f ? juce::String(v / 1000.0f, 2) + " kHz" : (v < 10.0f ? juce::String(v, 2) : juce::String(juce::roundToInt(v))) + " Hz";
+                    if (unit == "s") return v < 1.0f ? (v < 0.01f ? juce::String(v * 1000.0f, 1) : juce::String(juce::roundToInt(v * 1000.0f))) + " ms" : juce::String(v, 2) + " s";
                     if (unit == "ms") return juce::String(juce::roundToInt(v)) + " ms";
                     if (unit == "dB") return juce::String(v, 1) + " dB";
                     if (unit == "ct") return juce::String(juce::roundToInt(v)) + " ct";
@@ -83,17 +84,24 @@ void TenetProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     if (buffer.getNumChannels() < 2) { buffer.clear(); return; }
     float* l = buffer.getWritePointer(0); float* r = buffer.getWritePointer(1);
     int at = 0;
+    const bool mpeOn = mpe.load(std::memory_order_relaxed);
+    if (mpeOn != mpeWas) { engine.clearChannels(); mpeWas = mpeOn; } // what the channels last said belongs to the other way of playing
     for (const auto meta : midi) {
         const int t = juce::jlimit(0, n, meta.samplePosition);
         if (t > at) { engine.process(l + at, r + at, t - at); at = t; }
         const auto m = meta.getMessage();
-        if (m.isNoteOn()) engine.noteOn(m.getNoteNumber(), m.getFloatVelocity());
+        // With MPE on, channels 2 to 16 carry one note each, and what arrives on one of them is for that note alone.
+        // Channel 1 is for everything, as every channel is with MPE off.
+        const int own = mpeOn && m.getChannel() >= 2 ? m.getChannel() : 0;
+        if (m.isNoteOn()) engine.noteOn(m.getNoteNumber(), m.getFloatVelocity(), own);
         else if (m.isNoteOff()) engine.noteOff(m.getNoteNumber());
-        else if (m.isPitchWheel()) engine.pitchBend((float) (m.getPitchWheelValue() - 8192) / 8192.0f);
-        else if (m.isChannelPressure()) engine.aftertouch((float) m.getChannelPressureValue() / 127.0f);
+        else if (m.isPitchWheel()) { const float v = (float) (m.getPitchWheelValue() - 8192) / 8192.0f; if (own) engine.channelBend(own, v * kMpeBendRange); else engine.pitchBend(v); }
+        else if (m.isChannelPressure()) { const float v = (float) m.getChannelPressureValue() / 127.0f; if (own) engine.channelPressure(own, v); else engine.aftertouch(v); }
+        else if (m.isAftertouch()) engine.keyPressure(m.getNoteNumber(), (float) m.getAfterTouchValue() / 127.0f);
         else if (m.isController()) {
             if (m.getControllerNumber() == 1) engine.modWheel((float) m.getControllerValue() / 127.0f);
             else if (m.getControllerNumber() == 64) engine.sustainPedal(m.getControllerValue() >= 64);
+            else if (m.getControllerNumber() == 74) { const float v = (float) m.getControllerValue() / 127.0f; if (own) engine.channelSlide(own, v); else engine.slide(v); }
         }
         else if (m.isAllNotesOff()) engine.allNotesOff();
         else if (m.isAllSoundOff()) engine.panic();
@@ -157,14 +165,45 @@ juce::String TenetProcessor::importWavetable(int osc, const juce::File& file) {
     juce::MemoryBlock mb;
     if (!file.existsAsFile() || file.getSize() > 64 * 1024 * 1024 || !file.loadFileAsData(mb)) return "Could not read " + file.getFileName();
     WavData w; std::string err;
-    if (!parseWav((const uint8_t*) mb.getData(), mb.getSize(), w, err)) return juce::String(err);
-    std::vector<float> frames;
-    const int count = framesFromSamples(w, frames);
+    if (!parseWav((const uint8_t*) mb.getData(), mb.getSize(), w, err)) {
+        // not a WAV this reads itself: any other kind of recording the system can open, as a recording
+        juce::AudioFormatManager formats; formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(std::make_unique<juce::MemoryInputStream>(mb, false)));
+        if (!reader || reader->lengthInSamples < 64 || reader->numChannels < 1) return juce::String(err);
+        const int len = (int) std::min<juce::int64>(reader->lengthInSamples, (juce::int64) (reader->sampleRate * 120.0)); // two minutes is plenty for 64 frames
+        juce::AudioBuffer<float> buf(1, len);
+        if (!reader->read(&buf, 0, len, 0, true, false)) return "Could not read " + file.getFileName();
+        w = WavData(); w.samples.assign(buf.getReadPointer(0), buf.getReadPointer(0) + len); w.sampleRate = (int) reader->sampleRate;
+    }
+    std::vector<float> frames; ImportNote how;
+    const int count = framesFromSamples(w, frames, &how);
+    lastImport = how;
     const juce::ScopedLock sl(stateLock);
     ++slots[osc].generation;
     install(osc, buildWavetable(frames, count, file.getFileNameWithoutExtension().toStdString()), true, file.getFileNameWithoutExtension(), -1);
     slots[osc].userFrames = std::move(frames); slots[osc].userFrameCount = count;
     return {};
+}
+
+TableEdit TenetProcessor::tableForEdit(int osc) const {
+    const juce::ScopedLock sl(stateLock);
+    return slots[osc].owned != nullptr ? TableEdit(*slots[osc].owned) : TableEdit();
+}
+
+// An edited table is kept like an imported one: its frames travel with the session and with saved sounds.
+void TenetProcessor::setEditedTable(int osc, const TableEdit& edit) {
+    const juce::ScopedLock sl(stateLock);
+    juce::String name = slots[osc].name;
+    if (!slots[osc].user && !name.endsWith(" (edited)")) name += " (edited)";
+    ++slots[osc].generation; // drops any table still being built
+    install(osc, edit.build(name.toStdString()), true, name, -1);
+    slots[osc].userFrames = edit.frames; slots[osc].userFrameCount = edit.count;
+}
+
+juce::String TenetProcessor::exportWavetable(int osc, const juce::File& file) const {
+    std::vector<uint8_t> bytes;
+    { const juce::ScopedLock sl(stateLock); if (slots[osc].owned == nullptr) return "There is no wavetable to export"; bytes = encodeWavetable(*slots[osc].owned); }
+    return file.replaceWithData(bytes.data(), bytes.size()) ? juce::String() : "Could not write " + file.getFullPathName();
 }
 
 void TenetProcessor::stepTable(int osc, int delta) {
@@ -184,6 +223,33 @@ void TenetProcessor::setParam(int paramId, float realValue) {
     if (isPatternParam(paramId)) patternOwned.store(true);
     auto* p = ranged[(size_t) paramId];
     p->beginChangeGesture(); p->setValueNotifyingHost(p->convertTo0to1(realValue)); p->endChangeGesture();
+}
+
+int TenetProcessor::findRoute(int src, int dst) const {
+    for (int s = kNumSlots - 1; s >= 0; --s) {
+        const int from = (int) rawParams[(size_t) slotParam(s, sSrc)]->load();
+        if ((int) rawParams[(size_t) slotParam(s, sDst)]->load() == dst && from != msNone && (src == msNone || from == src)) return s;
+    }
+    return -1;
+}
+
+int TenetProcessor::addRoute(int src, int dst) {
+    if (!canRoute(src, dst)) return -1;
+    if (const int there = findRoute(src, dst); there >= 0) return there;
+    for (int s = 0; s < kNumSlots; ++s) {
+        // half-filled slots belong to somebody who is still choosing
+        if ((int) rawParams[(size_t) slotParam(s, sSrc)]->load() != msNone || (int) rawParams[(size_t) slotParam(s, sDst)]->load() != mdNone) continue;
+        const bool pitch = dst == mdAPitch || dst == mdBPitch || dst == mdCPitch;
+        setParam(slotParam(s, sAmt), pitch ? 1.0f / kPitchModRange : 0.25f); // a semitone, or a quarter of the range
+        setParam(slotParam(s, sSrc), (float) src); setParam(slotParam(s, sDst), (float) dst);
+        return s;
+    }
+    return -1;
+}
+
+void TenetProcessor::removeRoute(int s) {
+    if (s < 0 || s >= kNumSlots) return;
+    setParam(slotParam(s, sSrc), 0); setParam(slotParam(s, sDst), 0); setParam(slotParam(s, sAmt), 0);
 }
 
 void TenetProcessor::timerCallback() {
@@ -232,6 +298,7 @@ juce::ValueTree TenetProcessor::buildState() {
     state.setProperty("patchName", currentPatchName, nullptr);
     state.setProperty("theme", uiTheme.load(), nullptr);
     state.setProperty("keepPattern", keepPattern.load(), nullptr);
+    state.setProperty("mpe", mpe.load(), nullptr);
     state.setProperty("patternOwned", patternOwned.load(), nullptr);
     state.removeChild(state.getChildWithName("Tables"), nullptr);
     juce::ValueTree tables("Tables");
@@ -271,6 +338,7 @@ void TenetProcessor::applyState(const juce::ValueTree& stateIn) {
     currentPatchName = state.getProperty("patchName", getProgramName(currentProgram)).toString();
     uiTheme.store((int) state.getProperty("theme", 0));
     keepPattern.store((bool) state.getProperty("keepPattern", true));
+    mpe.store((bool) state.getProperty("mpe", false));
     patternOwned.store((bool) state.getProperty("patternOwned", false) || rawParams[(size_t) pArpOn]->load() > 0.5f);
     bool restored[kNumOscs] = {};
     for (const auto& t : tables) {
@@ -334,11 +402,11 @@ bool TenetProcessor::loadUserPatch(const juce::String& name) {
     const auto tree = juce::ValueTree::fromXml(*xml);
     if (!tree.isValid() || !tree.hasType(apvts.state.getType())) return false;
     const int theme = uiTheme.load();
-    const bool keep = keepPattern.load(), hold = holdsPattern();
+    const bool keep = keepPattern.load(), hold = holdsPattern(), mpeNow = mpe.load();
     std::vector<float> pattern;
     for (int i = 0; i < kNumParams; ++i) pattern.push_back(rawParams[(size_t) i]->load());
     applyState(tree);
-    uiTheme.store(theme); keepPattern.store(keep); // a patch does not change the look or this choice
+    uiTheme.store(theme); keepPattern.store(keep); mpe.store(mpeNow); // a patch does not change the look, this choice or how the keyboard is read
     if (hold) for (int i = 0; i < kNumParams; ++i) if (isPatternParam(i)) ranged[(size_t) i]->setValueNotifyingHost(ranged[(size_t) i]->convertTo0to1(pattern[(size_t) i]));
     patternOwned.store(hold || rawParams[(size_t) pArpOn]->load() > 0.5f);
     const juce::ScopedLock sl(stateLock);

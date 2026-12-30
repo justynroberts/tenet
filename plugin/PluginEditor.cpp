@@ -7,7 +7,7 @@ TenetEditor::TenetEditor(TenetProcessor& p) : juce::AudioProcessorEditor(&p), pr
     setLookAndFeel(&look);
     look.setNight(proc.uiTheme.load() == 0);
     addAndMakeVisible(content);
-    for (auto* pg : {&soundPage, &patternPage}) { pg->setInterceptsMouseClicks(false, true); pg->setBounds(0, 0, kW, kH); content.addAndMakeVisible(pg); }
+    for (auto* pg : {&soundPage, &patternPage, &tablePage}) { pg->setInterceptsMouseClicks(false, true); pg->setBounds(0, 0, kW, kH); content.addAndMakeVisible(pg); }
     build();
     layout();
     applyTheme();
@@ -68,6 +68,7 @@ void TenetEditor::build() {
         u.prev->onClick = [this, o] { proc.stepTable(o, -1); };
         u.next->onClick = [this, o] { proc.stepTable(o, 1); };
         u.import->onClick = [this, o] { importTable(o); };
+        u.edit = add<ui::IconButton>(BinaryData::edit_svg, BinaryData::edit_svgSize, "Edit this wavetable"); u.edit->onClick = [this, o] { openTable(o); };
         u.warpMode = add<ui::Choice>(proc, oscParam(o, oWarpMode));
         u.view = add<ui::RibbonView>(proc, o);
         u.k[0] = bar(oscParam(o, oPos), "Position", r, d + 1); u.k[1] = bar(oscParam(o, oWarp), "Warp", r, d + 2);
@@ -81,12 +82,21 @@ void TenetEditor::build() {
     cAlone = add<ui::Switch>(proc, pCAlone, "On its own"); cAlone->setTooltip("A, B, sub and noise drop out on the notes C plays");
     subOn = add<ui::Switch>(proc, pSubOn, "Sub", true); subShape = add<ui::Choice>(proc, pSubShape);
     mixK[0] = bar(pSubOct, "Octave", Role::Text, 0, 54, 44); mixK[1] = bar(pSubLevel, "Level", Role::Text, mdSubLevel, 54, 44);
-    noiseOn = add<ui::Switch>(proc, pNoiseOn, "Noise", true);
+    noiseOn = add<ui::Switch>(proc, pNoiseOn, "Noise", true); noiseType = add<ui::Choice>(proc, pNoiseType);
     mixK[2] = bar(pNoiseColor, "Colour", Role::Text, 0, 54, 44); mixK[3] = bar(pNoiseLevel, "Level", Role::Text, mdNoiseLevel, 54, 44);
     voiceMode = add<ui::Choice>(proc, pVoiceMode);
+    mpeSwitch = add<ui::Switch>("MPE", "For keyboards that send each note on its own channel: every note gets its own bend (48 semitones), pressure and slide. Saved with the project, and not changed by choosing a sound.");
+    mpeSwitch->setToggleState(proc.mpe.load(), juce::dontSendNotification);
+    mpeSwitch->onClick = [this] { proc.mpe.store(mpeSwitch->getToggleState()); };
     mixK[4] = bar(pGlide, "Glide", Role::Text, 0, 54, 50); mixK[5] = bar(pBendRange, "Bend", Role::Text, 0, 54, 50);
     mixK[6] = bar(pAmpLevel, "Amp", Role::Text, mdAmpLevel, 54, 50); mixK[7] = bar(pAmpPan, "Pan", Role::Text, mdAmpPan, 54, 50);
     for (int m = 0; m < kNumMacros; ++m) macro[m] = bar(pMacroBase + m, "Macro " + juce::String(m + 1), Role::Mod, 0, 60, 44);
+#if JUCE_MAC
+    const juce::String how = "Drag the name onto a row to modulate it. Option-drag that row to set how much";
+#else
+    const juce::String how = "Drag the name onto a row to modulate it. Alt-drag that row to set how much";
+#endif
+    for (int m = 0; m < kNumMacros; ++m) { macro[m]->source = msMacro1 + m; macro[m]->setTooltip(how); }
 
     // ---- pattern ----
     building = kPattern;
@@ -106,23 +116,61 @@ void TenetEditor::build() {
     grid = add<ui::StepGrid>(proc);
     patternSeed = (uint32_t) juce::Time::getMillisecondCounter() | 1u;
 
+    // ---- the wavetable page ----
+    building = kTable;
+    tableOsc = add<ui::Tabs>(juce::StringArray{"Osc A", "Osc B", "Osc C"}, "Oscillator"); tableOsc->onChange = [this](int i) { loadTable(i); };
+    auto word = [this](const char* text, const char* tip, std::function<void()> click) { auto* b = add<ui::WordButton>(text, tip); b->onClick = std::move(click); return b; };
+    tableWords.add(word("Back to sound", "Leave the wavetable page (Esc)", [this] { pageTabs->setCurrent(kSound, true); }));
+    tableWords.add(tableUndoButton = word("Undo", "Take back the last change", [this] { if (tableUndo.empty()) return; table.edit = std::move(tableUndo.back()); tableUndo.pop_back(); table.frame = juce::jlimit(0, table.edit.count - 1, table.frame); proc.setEditedTable(table.osc, table.edit); tableShownName = proc.tableName(table.osc); tableChanged(); }));
+    tableWords.add(word("Export", "Save this wavetable as a WAV file", [this] { exportTable(table.osc); }));
+    tableWords.add(word("Import", "Load a wavetable from a WAV file", [this] { importTable(table.osc); }));
+    tableWords.add(frameAdd = word("Add a copy", "Put a copy of this frame after it", [this] { tableStep([this](TableEdit& e, int f) { const int n = e.addFrame(f); if (n >= 0) table.frame = n; }); }));
+    tableWords.add(frameRemove = word("Remove", "Take this frame out of the table", [this] { tableStep([this](TableEdit& e, int f) { if (e.removeFrame(f)) table.frame = juce::jmin(f, e.count - 1); }); }));
+    tableWords.add(frameBlend = word("Blend first to last", "Turn every frame between the first and the last into a step from one to the other", [this] { tableStep([](TableEdit& e, int) { e.blend(0, e.count - 1); }); }));
+    tableWords.add(word("Spread to 16", "Sixteen frames, read across the ones there are now", [this] { tableStep([this](TableEdit& e, int f) { const int was = e.count; e.resize(16); table.frame = was > 1 ? (int) std::lround((float) f * 15.0f / (float) (was - 1)) : 0; }); }));
+    static const char* shapeNames[TableEdit::kNumShapes] = {"Sine", "Triangle", "Saw", "Square"};
+    for (int s = 0; s < TableEdit::kNumShapes; ++s) tableWords.add(word(shapeNames[s], "Replace this frame", [this, s] { tableStep([s](TableEdit& e, int f) { e.shape(f, s); }); }));
+    tableWords.add(word("Smooth", "Turn the higher harmonics down a little", [this] { tableStep([](TableEdit& e, int f) { e.smooth(f); }); }));
+    tableWords.add(word("Invert", "Turn the wave upside down", [this] { tableStep([](TableEdit& e, int f) { e.invert(f); }); }));
+    tableWords.add(word("Reverse", "Play the cycle backwards", [this] { tableStep([](TableEdit& e, int f) { e.reverse(f); }); }));
+    tableWords.add(word("Full level", "Bring the loudest point of this frame to the top", [this] { tableStep([](TableEdit& e, int f) { e.normalise(f); }); }));
+    frameStrip = add<ui::FrameStrip>(table); waveDraw = add<ui::WaveDraw>(table); harmonicBars = add<ui::HarmonicBars>(table);
+    frameStrip->onPosition = [this](int f) { proc.setParam(oscParam(table.osc, oPos), table.edit.count > 1 ? (float) f / (float) (table.edit.count - 1) : 0.0f); };
+    table.begin = [this] { tableUndo.push_back(table.edit); const size_t keep = table.edit.count > 64 ? 4 : 16; if (tableUndo.size() > keep) tableUndo.erase(tableUndo.begin()); };
+    table.changed = [this] { tableChanged(); };
+    table.done = [this] { proc.setEditedTable(table.osc, table.edit); tableShownName = proc.tableName(table.osc); tableChanged(); };
+    table.picked = [this] { tableChanged(); };
+
     // ---- shaping ----
     building = kSound;
-    fltOn = add<ui::Switch>(proc, pFltOn, "Filter", true); fltType = add<ui::Choice>(proc, pFltType); fltView = add<ui::FilterView>(proc);
+    fltTabs = add<ui::Tabs>(juce::StringArray{"Filter 1", "Filter 2"}, "Filter");
+    fltOn = add<ui::Switch>(proc, pFltOn, "On"); fltType = add<ui::Choice>(proc, pFltType); fltView = add<ui::FilterView>(proc);
+    flt2On = add<ui::Switch>(proc, pFlt2On, "On"); flt2Type = add<ui::Choice>(proc, pFlt2Type);
+    flt2K[0] = bar(pFlt2Cutoff, "Cutoff", Role::Text, mdCutoff2, 76, 60); flt2K[1] = bar(pFlt2Res, "Resonance", Role::Text, mdRes2, 76, 60);
+    flt2K[2] = bar(pFlt2Morph, "Morph", Role::Text, 0, 76, 60); flt2K[2]->setTooltip("For the Morph filters: low pass at the left, band pass in the middle, high pass at the right");
+    flt2K[3] = bar(pFlt2Key, "Key track", Role::Text, 0, 76, 60);
+    fltRoute = add<ui::Switch>(proc, pFltRoute, "Side by side with filter 1"); fltRoute->setTooltip("Off: filter 1 feeds filter 2. On: both filters hear the oscillators, and what comes out of them is added.");
+    fltTabs->onChange = [this](int i) { showFilter(i); };
     fltK[0] = bar(pFltCutoff, "Cutoff", Role::Text, mdCutoff, 76, 60); fltK[1] = bar(pFltRes, "Resonance", Role::Text, mdRes, 76, 60);
     fltK[2] = bar(pFltDrive, "Drive", Role::Text, mdDrive, 76, 60);    fltK[3] = bar(pFltKey, "Key track", Role::Text, 0, 76, 60);
-    envTabs = add<ui::Tabs>(juce::StringArray{"Env 1", "Env 2", "Env 3"}, "Envelope"); envView = add<ui::EnvView>(proc);
-    const char* envNames[4] = {"Attack", "Decay", "Sustain", "Release"};
-    for (int e = 0; e < kNumEnvs; ++e) for (int i = 0; i < 4; ++i) envK[e][i] = bar(envParam(e, i), envNames[i], Role::Mod, 0, 60, 56);
+    fltK[4] = bar(pFltMorph, "Morph", Role::Text, mdMorph, 76, 60); fltK[4]->setTooltip("For the Morph filters: low pass at the left, band pass in the middle, high pass at the right");
+    envTabs = add<ui::Tabs>(juce::StringArray{"Env 1", "Env 2", "Env 3"}, "Envelope"); envView = add<ui::EnvView>(proc); envTabs->firstSource = msEnv1; envTabs->setTooltip(how);
+    const char* envNames[6] = {"Attack", "Hold", "Decay", "Sustain", "Release", "Curve"};
+    for (int e = 0; e < kNumEnvs; ++e) {
+        const int ids[6] = {envParam(e, eA), envHoldParam(e), envParam(e, eD), envParam(e, eS), envParam(e, eR), envCurveParam(e)};
+        for (int i = 0; i < 6; ++i) envK[e][i] = bar(ids[i], envNames[i], Role::Mod, 0, 60, 56);
+        envK[e][5]->setTooltip("Right of centre the stages move early, left of centre they hold back and move late");
+    }
     envTabs->onChange = [this](int i) { showEnv(i); };
-    lfoTabs = add<ui::Tabs>(juce::StringArray{"LFO 1", "LFO 2", "LFO 3", "LFO 4"}, "LFO"); lfoView = add<ui::LfoView>(proc);
+    lfoTabs = add<ui::Tabs>(juce::StringArray{"LFO 1", "LFO 2", "LFO 3", "LFO 4"}, "LFO"); lfoView = add<ui::LfoView>(proc); lfoTabs->firstSource = msLfo1; lfoTabs->setTooltip(how);
     for (int l = 0; l < kNumLfos; ++l) {
         lfo[l].shape = add<ui::Choice>(proc, lfoParam(l, lShape)); lfo[l].rate = bar(lfoParam(l, lRate), "Rate", Role::Mod, mdLfo1Rate + l, 60, 56);
         lfo[l].sync = add<ui::Switch>(proc, lfoParam(l, lSync), "Sync"); lfo[l].div = add<ui::Choice>(proc, lfoParam(l, lDiv));
         lfo[l].retrig = add<ui::Switch>(proc, lfoParam(l, lRetrig), "Retrigger");
+        lfo[l].once = add<ui::Switch>(proc, lfoOnceParam(l), "Once"); lfo[l].once->setTooltip("Runs through once from the start of each note, then stays. Needs Retrigger.");
     }
     lfoTabs->onChange = [this](int i) { showLfo(i); };
-    distOn = add<ui::Switch>(proc, pDistOn, "Distortion", true); fxK[0] = bar(pDistDrive, "Drive", Role::Text, mdDistDrive); fxK[1] = bar(pDistMix, "Mix");
+    distOn = add<ui::Switch>(proc, pDistOn, "Distortion", true); distType = add<ui::Choice>(proc, pDistType); fxK[0] = bar(pDistDrive, "Drive", Role::Text, mdDistDrive); fxK[1] = bar(pDistMix, "Mix");
     chOn = add<ui::Switch>(proc, pChOn, "Chorus", true); fxK[2] = bar(pChRate, "Rate"); fxK[3] = bar(pChDepth, "Depth"); fxK[4] = bar(pChMix, "Mix", Role::Text, mdChMix);
 
     // ---- routing ----
@@ -132,25 +180,34 @@ void TenetEditor::build() {
     dlOn = add<ui::Switch>(proc, pDlOn, "Delay", true); dlSync = add<ui::Switch>(proc, pDlSync, "Sync"); dlPing = add<ui::Switch>(proc, pDlPing, "Ping-pong"); dlDiv = add<ui::Choice>(proc, pDlDiv);
     dlTime = bar(pDlTime, "Time"); fxK[5] = bar(pDlFeedback, "Feedback", Role::Text, mdDlFeedback); fxK[6] = bar(pDlTone, "Tone"); fxK[7] = bar(pDlMix, "Mix", Role::Text, mdDlMix);
     rvOn = add<ui::Switch>(proc, pRvOn, "Reverb", true); fxK[8] = bar(pRvSize, "Size"); fxK[9] = bar(pRvDamp, "Damping"); fxK[10] = bar(pRvMix, "Mix", Role::Text, mdRvMix);
-    scope = add<ui::ScopeView>(proc); master = bar(pMaster, "Master", Role::Text, 0, 60, 60);
-    showEnv(0); showLfo(0);
+    fxOrder = add<ui::FxOrderView>(proc); scope = add<ui::ScopeView>(proc); master = bar(pMaster, "Master", Role::Text, 0, 60, 60);
+    squash = bar(pSquash, "Squash", Role::Text, 0, 60, 60); squash->setTooltip("Three-band compression: loud parts come down, quiet parts come up. Order, under Reverb, sets what it acts on");
+    eqLow = bar(pEqLow, "Low", Role::Text, 0, 60, 60); eqHigh = bar(pEqHigh, "High", Role::Text, 0, 60, 60);
+    showEnv(0); showLfo(0); showFilter(0);
     pageTabs->setCurrent(proc.uiPage.load(), false); showPage(pageTabs->current());
 }
 
 void TenetEditor::showPage(int index) {
-    page = index; proc.uiPage.store(index);
-    soundPage.setVisible(index == kSound); patternPage.setVisible(index == kPattern);
+    page = index; if (index != kTable) proc.uiPage.store(index);
+    soundPage.setVisible(index == kSound); patternPage.setVisible(index == kPattern); tablePage.setVisible(index == kTable);
+    if (index == kTable) pageTabs->setNone(); // so either tab in the header leads away from here
     if (index == kPattern) { grid->tick(); patterns->tick(); }
     content.repaint();
 }
 
+void TenetEditor::showFilter(int index) {
+    fltView->which = index;
+    const bool one = index == 0;
+    fltOn->setVisible(one); fltType->setVisible(one); for (auto* k : fltK) k->setVisible(one);
+    flt2On->setVisible(!one); flt2Type->setVisible(!one); for (auto* k : flt2K) k->setVisible(!one); fltRoute->setVisible(!one);
+}
 void TenetEditor::showEnv(int index) {
     envView->env = index;
     for (int e = 0; e < kNumEnvs; ++e) for (auto* k : envK[e]) k->setVisible(e == index);
 }
 void TenetEditor::showLfo(int index) {
     lfoView->lfo = index;
-    for (int l = 0; l < kNumLfos; ++l) { const bool v = l == index; lfo[l].shape->setVisible(v); lfo[l].rate->setVisible(v); lfo[l].sync->setVisible(v); lfo[l].div->setVisible(v); lfo[l].retrig->setVisible(v); }
+    for (int l = 0; l < kNumLfos; ++l) { const bool v = l == index; lfo[l].shape->setVisible(v); lfo[l].rate->setVisible(v); lfo[l].sync->setVisible(v); lfo[l].div->setVisible(v); lfo[l].retrig->setVisible(v); lfo[l].once->setVisible(v); }
 }
 
 void TenetEditor::newPattern() {
@@ -166,6 +223,10 @@ void TenetEditor::newPattern() {
     proc.setParam(pPhrase, 0); // back from a fixed sequence to the grid
     proc.setParam(pArpMode, (float) (arpStyleIsChord(style) ? amChord : amPattern));
     if (proc.raw(pArpOn)->load() < 0.5f) proc.setParam(pArpOn, 1.0f);
+}
+
+void TenetEditor::route(int src, int dst) {
+    if (proc.addRoute(src, dst) < 0) juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "The matrix is full", "All 16 slots are in use. Set one to None, or right-click a row to remove a routing.");
 }
 
 void TenetEditor::layout() {
@@ -190,8 +251,8 @@ void TenetEditor::layout() {
         OscUi& u = osc[o]; const int x = 16 + o * 394, w = 360, col = 172;
         u.on->setBounds(x, B1 + 8, 72, 20);
         u.prev->setBounds(x + 74, B1 + 8, 22, 20); u.next->setBounds(x + 96, B1 + 8, 22, 20);
-        u.nameArea = {x + 124, B1 + 8, 126, 20}; u.import->setBounds(x + 252, B1 + 8, 22, 20);
-        u.warpMode->setBounds(x + w - 78, B1 + 8, 78, 20);
+        u.nameArea = {x + 124, B1 + 8, 104, 20}; u.import->setBounds(x + 230, B1 + 8, 22, 20); u.edit->setBounds(x + 252, B1 + 8, 22, 20);
+        u.warpMode->setBounds(x + w - 84, B1 + 8, 84, 20);
         u.view->setBounds(x, B1 + 34, w, o == 2 ? 92 : 118);
         rows({u.k[0], u.k[1], u.k[2], u.k[3], u.k[4], u.k[5]}, x, B1 + 161, col);
         rows({u.k[6], u.k[7], u.k[8], u.k[9], u.k[10], u.k[11]}, x + w - col, B1 + 161, col);
@@ -205,8 +266,8 @@ void TenetEditor::layout() {
     for (int x : {295, 590, 885}) rule({x, B2, 1, B3 - B2});
     subOn->setBounds(16, B2 + 8, 60, 20); subShape->setBounds(16 + mw - 90, B2 + 8, 90, 20);
     rows({mixK[0], mixK[1]}, 16, B2 + 36, mw, 18);
-    noiseOn->setBounds(m2, B2 + 8, 80, 20); rows({mixK[2], mixK[3]}, m2, B2 + 36, mw, 18);
-    caption("Voice", {m3, B2 + 8, 60, 20}, true); voiceMode->setBounds(m3 + mw - 90, B2 + 8, 90, 20);
+    noiseOn->setBounds(m2, B2 + 8, 80, 20); noiseType->setBounds(m2 + mw - 90, B2 + 8, 90, 20); rows({mixK[2], mixK[3]}, m2, B2 + 36, mw, 18);
+    caption("Voice", {m3, B2 + 8, 60, 20}, true); voiceMode->setBounds(m3 + mw - 90, B2 + 8, 90, 20); mpeSwitch->setBounds(m3 + 70, B2 + 8, 56, 20);
     rows({mixK[4], mixK[5], mixK[6], mixK[7]}, m3, B2 + 36, mw, 18);
     caption("Macros", {m4, B2 + 8, 80, 20}, true);
     rows({macro[0], macro[1], macro[2], macro[3]}, m4, B2 + 36, mw, 18);
@@ -229,24 +290,42 @@ void TenetEditor::layout() {
     caption("Style", {800, kPatY + 42, 56, 20}); arpStyle->setBounds(860, kPatY + 42, 136, 20); generate->setBounds(1012, kPatY + 41, 114, 22);
     keepPattern->setBounds(800, kPatY + 98, 140, 20);
 
+    // ---- the wavetable page: frames, the wave, its harmonics ----
+    building = kTable;
+    caption("Wavetable", {16, B1 + 10, 90, 20}, true); tableOsc->setBounds(112, B1 + 8, 204, 22); tableNameArea = {336, B1 + 9, 300, 20};
+    { int x = kW - 16; for (int i = 0; i < 4; ++i) { const int w = i == 0 ? 112 : 70; x -= w; tableWords[i]->setBounds(x, B1 + 8, w, 22); x -= 8; } }
+    caption("Frames", {16, B1 + 44, 70, 20}, true); tableFrameArea = {92, B1 + 44, 160, 20};
+    { int x = kW - 16; const int ws[4] = {96, 78, 150, 104}; for (int i : {3, 2, 1, 0}) { x -= ws[i]; tableWords[4 + i]->setBounds(x, B1 + 43, ws[i], 22); x -= 8; } }
+    frameStrip->setBounds(16, B1 + 72, kW - 32, 60);
+    rule({0, B1 + 142, kW, 1});
+    caption("Wave", {16, B1 + 152, 70, 20}, true);
+    { int x = kW - 16; const int ws[8] = {56, 78, 50, 64, 70, 62, 72, 84}; for (int i = 7; i >= 0; --i) { x -= ws[i]; tableWords[8 + i]->setBounds(x, B1 + 151, ws[i], 22); x -= i == 4 ? 24 : 8; } }
+    waveDraw->setBounds(16, B1 + 180, kW - 32, 292);
+    rule({0, B1 + 482, kW, 1});
+    caption("Harmonics", {16, B1 + 492, 90, 20}, true); caption("1 to 64, the bottom of a bar is silence", {112, B1 + 492, 320, 20});
+    harmonicBars->setBounds(16, B1 + 518, kW - 32, 186);
+
     // ---- shaping ----
     building = kSound;
-    fltOn->setBounds(16, B3 + 8, 80, 20); fltType->setBounds(16 + 298 - 78, B3 + 8, 78, 20);
-    fltView->setBounds(16, B3 + 32, 298, 66);
-    rows({fltK[0], fltK[1], fltK[2], fltK[3]}, 16, B3 + 102, 298);
+    fltTabs->setBounds(16, B3 + 6, 144, 22);
+    for (auto* s : {fltOn, flt2On}) s->setBounds(172, B3 + 8, 44, 20);
+    for (auto* c : {fltType, flt2Type}) c->setBounds(16 + 298 - 78, B3 + 8, 78, 20);
+    rows({flt2K[0], flt2K[1], flt2K[2]}, 16, B3 + 87, 298); fltRoute->setBounds(16, B3 + 87 + 3 * 15, 220, RH); flt2K[3]->setBounds(16, B3 + 87 + 4 * 15, 298, RH);
+    fltView->setBounds(16, B3 + 32, 298, 51);
+    rows({fltK[0], fltK[1], fltK[4], fltK[2], fltK[3]}, 16, B3 + 87, 298);
     rule({330, B3, 1, B4 - B3});
-    envTabs->setBounds(346, B3 + 6, 186, 22); envView->setBounds(346, B3 + 32, 248, 66);
-    for (int e = 0; e < kNumEnvs; ++e) rows({envK[e][0], envK[e][1], envK[e][2], envK[e][3]}, 346, B3 + 102, 248);
+    envTabs->setBounds(346, B3 + 6, 186, 22); envView->setBounds(346, B3 + 32, 248, 39);
+    for (int e = 0; e < kNumEnvs; ++e) rows({envK[e][0], envK[e][1], envK[e][2], envK[e][3], envK[e][4], envK[e][5]}, 346, B3 + 74, 248);
     rule({610, B3, 1, B4 - B3});
     lfoTabs->setBounds(626, B3 + 6, 248, 22); lfoView->setBounds(626, B3 + 32, 248, 66);
     caption("Shape", {626, B3 + 102, 56, 20});
     for (int l = 0; l < kNumLfos; ++l) {
-        lfo[l].shape->setBounds(686, B3 + 102, 84, 20); lfo[l].retrig->setBounds(784, B3 + 102, 90, 20);
+        lfo[l].shape->setBounds(672, B3 + 102, 100, 20); lfo[l].retrig->setBounds(784, B3 + 102, 90, 20);
         lfo[l].rate->setBounds(626, B3 + 126, 248, RH);
-        lfo[l].sync->setBounds(626, B3 + 143, 56, 20); lfo[l].div->setBounds(686, B3 + 143, 84, 20);
+        lfo[l].sync->setBounds(626, B3 + 143, 56, 20); lfo[l].div->setBounds(686, B3 + 143, 84, 20); lfo[l].once->setBounds(784, B3 + 143, 90, 20);
     }
     rule({890, B3, 1, B4 - B3});
-    distOn->setBounds(906, B3 + 8, 120, 20); rows({fxK[0], fxK[1]}, 906, B3 + 32, 258);
+    distOn->setBounds(906, B3 + 8, 120, 20); distType->setBounds(906 + 258 - 78, B3 + 8, 78, 20); rows({fxK[0], fxK[1]}, 906, B3 + 32, 258);
     chOn->setBounds(906, B3 + 78, 120, 20); rows({fxK[2], fxK[3], fxK[4]}, 906, B3 + 104, 258);
 
     // ---- routing ----
@@ -261,9 +340,10 @@ void TenetEditor::layout() {
     rows({fxK[5], fxK[6], fxK[7]}, 656, B4 + 52, 238);
     rule({910, B4, 1, 104});
     rvOn->setBounds(926, B4 + 8, 90, 20); rows({fxK[8], fxK[9], fxK[10]}, 926, B4 + 34, 238);
+    fxOrder->setBounds(926, B4 + 83, 238, 18);
     rule({640, B4 + 104, kW - 640, 1});
-    caption("Output", {656, B4 + 112, 80, 20}, true); master->setBounds(926, B4 + 115, 238, RH);
-    scope->setBounds(656, B4 + 136, 508, 36);
+    caption("Output", {656, B4 + 112, 80, 20}, true); rows({master, squash, eqLow, eqHigh}, 926, B4 + 113, 238);
+    scope->setBounds(656, B4 + 136, 238, 36);
 }
 
 void TenetEditor::applyTheme() {
@@ -348,7 +428,8 @@ void TenetEditor::showTableMenu(int o) {
             if (juce::String(tableGroup(i)) == grp) { sub.addItem(1 + i, tableNames()[(size_t) i], true, i == now); here = here || i == now; }
         menu.addSubMenu(grp, sub, true, nullptr, here);
     }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(content.localAreaToGlobal(osc[o].nameArea)), [this, o](int r) { if (r > 0) proc.selectTable(o, r - 1); });
+    menu.addSeparator(); menu.addItem(5000, "Export this wavetable as WAV");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(content.localAreaToGlobal(osc[o].nameArea)), [this, o](int r) { if (r == 5000) exportTable(o); else if (r > 0) proc.selectTable(o, r - 1); });
 }
 
 void TenetEditor::paintContent(juce::Graphics& g) {
@@ -373,6 +454,11 @@ void TenetEditor::paintContent(juce::Graphics& g) {
         g.drawText(c.text, c.area, juce::Justification::centredLeft, false);
     }
     g.setFont(look.font(11.5f, 0)); g.setColour(pal.muted);
+    if (page == kTable) {
+        g.setFont(look.font(12.5f, 1)); g.setColour(pal.text); g.drawText(tableShownName, tableNameArea, juce::Justification::centredLeft, true);
+        g.setFont(look.font(11.5f, 0)); g.setColour(pal.muted); g.drawText("Frame " + juce::String(table.frame + 1) + " of " + juce::String(table.edit.count), tableFrameArea, juce::Justification::centredLeft, false);
+        return;
+    }
     if (page == kPattern) { g.drawText(proc.keepPattern.load() ? "Choosing a sound leaves this pattern alone." : "Choosing a sound brings its own pattern.", 800, kPatY + 122, 364, 18, juce::Justification::centredLeft, false); return; }
     g.setFont(look.font(11.0f, 0));
     for (int s = 0; s < kNumSlots; ++s) g.drawText(juce::String(s + 1), 16 + (s / 8) * 310, kB4 + 30 + (s % 8) * 18, 18, 17, juce::Justification::centredLeft, false);
@@ -391,17 +477,26 @@ void TenetEditor::timerCallback() {
         if (cAlone->isEnabled() != alone) { cAlone->setEnabled(alone); cAlone->setAlpha(alone ? 1.0f : 0.4f); }
     }
     if (page == kPattern) { grid->tick(); patterns->tick(); }
-    fltView->tick(); envView->tick(); lfoView->tick(); scope->tick();
+    if (page == kTable) {
+        if (proc.tableName(table.osc) != tableShownName) loadTable(table.osc); // another table was chosen or imported under the page
+        const float at = proc.engine.dispVoices.load() > 0 ? proc.engine.dispPos[table.osc].load() : proc.raw(oscParam(table.osc, oPos))->load();
+        if (!same(at, frameStrip->playing)) { frameStrip->playing = at; frameStrip->repaint(); }
+    }
+    fltView->tick(); envView->tick(); lfoView->tick(); scope->tick(); fxOrder->tick();
     const juce::String name = proc.patchName(); const int voices = proc.engine.dispVoices.load();
     if (name != shownPatch || voices != shownVoices) { shownPatch = name; shownVoices = voices; content.repaint(patchNameArea); }
     const juce::String pat = proc.patternName() ;
     if (const bool on = proc.raw(pArpOn)->load() > 0.5f; pat != shownPattern || on != shownArpOn) { shownPattern = pat; shownArpOn = on; content.repaint(patternNameArea); }
     if (keepPattern->getToggleState() != proc.keepPattern.load()) keepPattern->setToggleState(proc.keepPattern.load(), juce::dontSendNotification), content.repaint();
+    // while a source is being dragged, the rows that would take it are lifted
+    const int held = content.isDragAndDropActive() ? (int) content.getCurrentDragDescription() : 0;
+    if (held != dragging) { dragging = held; for (auto* b : bars) b->setOffer(held); }
     // rows show the matrix ranges, so redraw them when a routing changes
     uint32_t h = 2166136261u;
     for (int s = 0; s < kNumSlots; ++s) for (int k = 0; k < 3; ++k) { float v = proc.raw(slotParam(s, k))->load(); uint32_t u; std::memcpy(&u, &v, 4); h = (h ^ u) * 16777619u; }
     if (h != matrixHash) { matrixHash = h; for (auto* b : bars) b->repaint(); }
-    for (int l = 0; l < kNumLfos; ++l) { const bool sync = proc.raw(lfoParam(l, lSync))->load() > 0.5f; lfo[l].rate->setEnabled(!sync); lfo[l].div->setEnabled(sync); lfo[l].div->setAlpha(sync ? 1.0f : 0.4f); }
+    for (int l = 0; l < kNumLfos; ++l) { const bool sync = proc.raw(lfoParam(l, lSync))->load() > 0.5f; lfo[l].rate->setEnabled(!sync); lfo[l].div->setEnabled(sync); lfo[l].div->setAlpha(sync ? 1.0f : 0.4f);
+        const bool can = proc.raw(lfoParam(l, lRetrig))->load() > 0.5f; if (lfo[l].once->isEnabled() != can) { lfo[l].once->setEnabled(can); lfo[l].once->setAlpha(can ? 1.0f : 0.4f); } }
     const bool dsync = proc.raw(pDlSync)->load() > 0.5f;
     if (dlTime->isVisible() == dsync) { dlTime->setVisible(!dsync); dlDiv->setVisible(dsync); content.repaint(656, kB4 + 30, 240, 20); }
     captions.erase(std::remove_if(captions.begin(), captions.end(), [](const Caption& c) { return c.text == "Time"; }), captions.end());
@@ -412,6 +507,13 @@ void TenetEditor::timerCallback() {
     // a fixed sequence brings its own notes and length, so only its timing, gate, swing and rise are left to set
     const auto* ph = proc.phrase();
     auto usable = [](juce::Component* c, bool on) { if (c->isEnabled() != on) { c->setEnabled(on); c->setAlpha(on ? 1.0f : 0.4f); } };
+    { const int ft = (int) proc.raw(pFltType)->load(); usable(fltK[4], isMorph(ft)); usable(fltK[1], usesResonance(ft)); } // rows the chosen filter does not use
+    { const int ft = (int) proc.raw(pFlt2Type)->load(); usable(flt2K[2], isMorph(ft)); usable(flt2K[1], usesResonance(ft)); usable(fltRoute, proc.raw(pFltOn)->load() > 0.5f); }
+    { // the filter you are not looking at is underlined while it is on
+        const auto& pal = look.pal; const bool on1 = proc.raw(pFltOn)->load() > 0.5f, on2 = proc.raw(pFlt2On)->load() > 0.5f;
+        fltTabs->setMarks({on1 ? pal.muted : juce::Colours::transparentBlack, on2 ? pal.muted : juce::Colours::transparentBlack});
+    }
+    if (mpeSwitch->getToggleState() != proc.mpe.load()) mpeSwitch->setToggleState(proc.mpe.load(), juce::dontSendNotification);
     usable(arpMode, ph == nullptr); usable(arpK[3], ph == nullptr); usable(arpKey, ph != nullptr && ph->usesKey());
     arpK[2]->setEnabled(ph == nullptr && mode != amPattern && mode != amChord);
     if (themeTabs->current() != proc.uiTheme.load()) { themeTabs->setCurrent(proc.uiTheme.load(), false); look.setNight(proc.uiTheme.load() == 0); applyTheme(); }
@@ -456,13 +558,43 @@ void TenetEditor::savePatchDialog() {
     }), true);
 }
 
+void TenetEditor::openTable(int o) { loadTable(o); showPage(kTable); frameStrip->grabKeyboardFocus(); }
+
+// Reads the oscillator's table afresh. What was done to another table cannot be undone into this one.
+void TenetEditor::loadTable(int o) {
+    table.osc = o; table.edit = proc.tableForEdit(o); tableUndo.clear(); tableShownName = proc.tableName(o);
+    table.frame = juce::jlimit(0, table.edit.count - 1, (int) std::lround(proc.raw(oscParam(o, oPos))->load() * (float) (table.edit.count - 1)));
+    tableOsc->setCurrent(o, false);
+    tableChanged();
+}
+
+void TenetEditor::tableStep(const std::function<void(TableEdit&, int)>& change) {
+    table.begin(); change(table.edit, table.frame); table.frame = juce::jlimit(0, table.edit.count - 1, table.frame); table.done();
+}
+
+void TenetEditor::tableChanged() {
+    tableUndoButton->setEnabled(!tableUndo.empty()); frameRemove->setEnabled(table.edit.count > 1); frameAdd->setEnabled(table.edit.count < Wavetable::kMaxFrames); frameBlend->setEnabled(table.edit.count > 2);
+    frameStrip->repaint(); waveDraw->repaint(); harmonicBars->repaint(); content.repaint(tableNameArea); content.repaint(tableFrameArea);
+}
+
 void TenetEditor::importTable(int o) {
-    chooser = std::make_unique<juce::FileChooser>("Import a wavetable (WAV, 2048 samples per frame)", juce::File(), "*.wav");
+    chooser = std::make_unique<juce::FileChooser>("Import a wavetable, or any recording to make one from", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
     juce::Component::SafePointer<TenetEditor> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, o](const juce::FileChooser& fc) {
         const juce::File f = fc.getResult();
         if (safe == nullptr || !f.existsAsFile()) return;
         const juce::String err = safe->proc.importWavetable(o, f);
-        if (err.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "The wavetable was not imported", err + ". Tenet reads mono WAV files at 16, 24 or 32 bit.");
+        if (err.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "The wavetable was not imported", err + ". Tenet reads WAV files at 16, 24 or 32 bit, and AIFF, FLAC, MP3 and Ogg recordings.");
+    });
+}
+
+void TenetEditor::exportTable(int o) {
+    chooser = std::make_unique<juce::FileChooser>("Export the wavetable (WAV, 2048 samples per frame)", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(juce::File::createLegalFileName(proc.tableName(o)) + ".wav"), "*.wav");
+    juce::Component::SafePointer<TenetEditor> safe(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting, [safe, o](const juce::FileChooser& fc) {
+        const juce::File f = fc.getResult();
+        if (safe == nullptr || f == juce::File()) return;
+        const juce::String err = safe->proc.exportWavetable(o, f.withFileExtension("wav"));
+        if (err.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "The wavetable was not exported", err);
     });
 }
