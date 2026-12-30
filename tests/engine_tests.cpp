@@ -833,7 +833,7 @@ static void testPerNote() {
     std::printf("per-note bend, pressure and slide (MPE)\n");
     const size_t n = 32768; auto hzOf = [](double note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); };
     auto rig = [] { auto g = std::make_unique<Rig>(); g->e.params[oscParam(0, oPos)] = 0; g->e.params[pAmpLevel] = 0.5f; g->e.params[envParam(0, eS)] = 1; return g; };
-    auto part = [&](const std::unique_ptr<Rig>& g, double note) { return toDb(partial(g->l.data() + g->l.size() - n, n, hzOf(note))); };
+    auto part = [&](const std::unique_ptr<Rig>& g, double note) { const size_t m = std::min(n, g->l.size()); return toDb(partial(g->l.data() + g->l.size() - m, m, hzOf(note))); }; // no more than was rendered
     { // bend one note of two
         auto g = rig(); g->e.noteOn(60, 0.8f, 2); g->e.noteOn(67, 0.8f, 3); g->e.channelBend(2, 1.0f); g->render(1.2);
         const double bent = part(g, 61), stayed = part(g, 60), other = part(g, 67), otherBent = part(g, 68); std::printf("  bend on one channel: its note at the new pitch %.1f dB, at the old %.1f dB; the other note %.1f dB, moved %.1f dB\n", bent, stayed, other, otherBent);
